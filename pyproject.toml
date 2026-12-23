@@ -1,0 +1,56 @@
+[project]
+name = "finance-pipeline"
+version = "0.1.0"
+description = "Prefect + PostgreSQL ingestion pipeline for Korean broker research reports mapped to US tickers"
+requires-python = ">=3.11,<3.14"
+dependencies = [
+    "beautifulsoup4>=4.12.3",
+    "httpx>=0.27.2",
+    "openai>=1.55.0",
+    "prefect>=3.1.0",
+    "psycopg[binary]>=3.2.3",
+    "pydantic>=2.9.0",
+    "pydantic-settings>=2.6.0",
+    "pymupdf>=1.24.14",
+]
+
+[dependency-groups]
+dev = [
+    "basedpyright>=1.22.0",
+    "pytest>=8.3.3",
+    "ruff>=0.8.0",
+]
+
+[project.scripts]
+kr-research-flow = "finance_pipeline.flows.kr_research:main"
+kr-seed-adr = "finance_pipeline.db.seed:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/finance_pipeline"]
+
+[tool.ruff]
+target-version = "py311"
+line-length = 100
+src = ["src", "tests"]
+extend-exclude = ["scripts"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM", "C90"]
+ignore = ["E501"]
+
+[tool.ruff.lint.mccabe]
+max-complexity = 12
+
+[tool.basedpyright]
+pythonVersion = "3.11"
+typeCheckingMode = "standard"
+include = ["src", "tests"]
+reportMissingTypeStubs = false
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
