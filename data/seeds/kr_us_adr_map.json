@@ -1,0 +1,58 @@
+[
+  {
+    "krx_code": "105560",
+    "kr_name": "KB금융",
+    "us_ticker": "KB",
+    "exchange": "NYSE",
+    "adr_ratio": "1:1"
+  },
+  {
+    "krx_code": "055550",
+    "kr_name": "신한지주",
+    "us_ticker": "SHG",
+    "exchange": "NYSE",
+    "adr_ratio": "1:1"
+  },
+  {
+    "krx_code": "316140",
+    "kr_name": "우리금융지주",
+    "us_ticker": "WF",
+    "exchange": "NYSE",
+    "adr_ratio": "3:1"
+  },
+  {
+    "krx_code": "005490",
+    "kr_name": "POSCO홀딩스",
+    "us_ticker": "PKX",
+    "exchange": "NYSE",
+    "adr_ratio": "1:4"
+  },
+  {
+    "krx_code": "015760",
+    "kr_name": "한국전력",
+    "us_ticker": "KEP",
+    "exchange": "NYSE",
+    "adr_ratio": "1:2"
+  },
+  {
+    "krx_code": "017670",
+    "kr_name": "SK텔레콤",
+    "us_ticker": "SKM",
+    "exchange": "NYSE",
+    "adr_ratio": "5:9"
+  },
+  {
+    "krx_code": "030200",
+    "kr_name": "KT",
+    "us_ticker": "KT",
+    "exchange": "NYSE",
+    "adr_ratio": "1:2"
+  },
+  {
+    "krx_code": "034220",
+    "kr_name": "LG디스플레이",
+    "us_ticker": "LPL",
+    "exchange": "NYSE",
+    "adr_ratio": "1:2"
+  }
+]
