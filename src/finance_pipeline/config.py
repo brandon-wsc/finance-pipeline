@@ -47,6 +47,7 @@ class Settings(BaseSettings):
         default=1.0,
         alias="NAVER_REQUEST_DELAY_SECONDS",
     )
+    upsert_batch_size: int = Field(default=5, ge=1, alias="UPSERT_BATCH_SIZE")
     # 0 means parse all non-disclosure pages (ADR-0001)
     pdf_max_pages: int = Field(default=0, alias="PDF_MAX_PAGES")
     chunk_max_tokens: int = Field(default=512, alias="CHUNK_MAX_TOKENS")

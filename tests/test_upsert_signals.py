@@ -1,6 +1,11 @@
 from __future__ import annotations
 
+import importlib
+from contextlib import contextmanager
 from datetime import UTC, datetime
+from typing import Any
+
+import pytest
 
 from finance_pipeline.models import (
     AdrMapRow,
@@ -9,7 +14,13 @@ from finance_pipeline.models import (
     ReportListing,
     USLinkCandidate,
 )
-from finance_pipeline.tasks.upsert_signals import _build_signal_payload, merge_us_links
+from finance_pipeline.tasks.upsert_signals import (
+    DELETE_QUARANTINE_SQL,
+    SELECT_EXISTING_DOCS_SQL,
+    _build_signal_payload,
+    merge_us_links,
+    upsert_signals,
+)
 
 
 def test_merge_us_links_prioritizes_adr_and_deduplicates() -> None:
@@ -99,3 +110,83 @@ def test_signal_payload_excludes_impact_direction() -> None:
     assert "impact_direction" not in payload
     assert payload["rating"] == "Buy"
     assert payload["target_price_krw"] == 280000
+
+
+def test_select_existing_docs_sql_includes_signal_quarantine() -> None:
+    normalized = " ".join(SELECT_EXISTING_DOCS_SQL.split()).upper()
+    assert "FROM CROSS_MARKET_SIGNALS" in normalized
+    assert "UNION" in normalized
+    assert "FROM SIGNAL_QUARANTINE" in normalized
+
+
+def test_upsert_signals_clears_stale_quarantine_row_in_transaction(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    executed: list[tuple[str, dict[str, Any]]] = []
+    committed = {"count": 0}
+
+    class FakeCursor:
+        def __init__(self) -> None:
+            self._last_sql = ""
+
+        def __enter__(self) -> FakeCursor:
+            return self
+
+        def __exit__(self, *_args: object) -> None:
+            return None
+
+        def execute(self, sql: str, params: dict[str, Any]) -> None:
+            self._last_sql = sql
+            executed.append((sql, params))
+
+        def fetchone(self) -> dict[str, Any] | None:
+            if "RETURNING id" in self._last_sql:
+                return {"id": 42}
+            return None
+
+    class FakeConn:
+        def cursor(self, **_kwargs: Any) -> FakeCursor:
+            return FakeCursor()
+
+        def commit(self) -> None:
+            committed["count"] += 1
+
+    @contextmanager
+    def fake_get_connection(_db_url: str):
+        yield FakeConn()
+
+    upsert_mod = importlib.import_module("finance_pipeline.tasks.upsert_signals")
+    monkeypatch.setattr(upsert_mod, "ensure_schema", lambda _db: None)
+    monkeypatch.setattr(upsert_mod, "get_connection", fake_get_connection)
+
+    signal = ExtractedSignal(
+        listing=ReportListing(
+            report_type="company",
+            nid="123",
+            doc_id="kr_company_123",
+            krx_code="000660",
+            subject_name="SK하이닉스",
+            title="HBM3E Update",
+            broker="Mirae",
+            published_date="2026-12-23",
+            published_at=datetime(2026, 12, 23, tzinfo=UTC),
+            detail_url="https://finance.naver.com/research/company_read.naver?nid=123",
+            pdf_url="https://stock.pstatic.net/123.pdf",
+        ),
+        extracted=ExtractedReportPayload(
+            broker="Mirae",
+            english_summary="Strong HBM3E demand.",
+        ),
+        page_count_extracted=2,
+    )
+
+    summary = upsert_signals.fn(
+        signals=[signal],
+        database_url="postgresql://unused",
+    )
+
+    assert summary.signals_upserted == 1
+    assert summary.signal_ids == [42]
+    assert committed["count"] == 1
+    delete_calls = [params for sql, params in executed if sql == DELETE_QUARANTINE_SQL]
+    assert delete_calls == [{"source_market": "KR", "source_doc_id": "kr_company_123"}]

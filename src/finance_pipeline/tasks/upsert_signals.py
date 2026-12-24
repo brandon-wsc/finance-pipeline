@@ -26,7 +26,18 @@ SELECT_EXISTING_DOCS_SQL = """
 SELECT source_doc_id
 FROM cross_market_signals
 WHERE source_market = %(source_market)s
+  AND source_doc_id = ANY(%(doc_ids)s)
+UNION
+SELECT source_doc_id
+FROM signal_quarantine
+WHERE source_market = %(source_market)s
   AND source_doc_id = ANY(%(doc_ids)s);
+"""
+
+DELETE_QUARANTINE_SQL = """
+DELETE FROM signal_quarantine
+WHERE source_market = %(source_market)s
+  AND source_doc_id = %(source_doc_id)s;
 """
 
 UPSERT_QUARANTINE_SQL = """
@@ -166,7 +177,7 @@ def get_existing_doc_ids(
     doc_ids: Sequence[str],
     source_market: str = "KR",
 ) -> set[str]:
-    """Return the subset of `doc_ids` already present in `cross_market_signals`."""
+    """Return the subset of `doc_ids` already present in `cross_market_signals` or `signal_quarantine`."""
     if not doc_ids:
         return set()
     with get_connection(database_url) as conn, conn.cursor() as cur:
@@ -317,6 +328,13 @@ def upsert_signals(
                         f"Upsert failed to return id for {signal.listing.doc_id}"
                     )
                 signal_id = int(returned["id"])
+                cur.execute(
+                    DELETE_QUARANTINE_SQL,
+                    {
+                        "source_market": "KR",
+                        "source_doc_id": signal.listing.doc_id,
+                    },
+                )
                 summary.signals_upserted += 1
                 summary.signal_ids.append(signal_id)
 

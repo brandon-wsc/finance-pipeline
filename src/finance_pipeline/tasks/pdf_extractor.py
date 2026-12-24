@@ -10,8 +10,10 @@ from pathlib import Path
 from openai import OpenAI
 from prefect import get_run_logger, task
 from prefect.exceptions import MissingContextError
+from pydantic import ValidationError
 
 from finance_pipeline.config import Settings, get_settings
+from finance_pipeline.errors import LLMSystemicError
 from finance_pipeline.models import (
     DownloadedReport,
     ExtractedReportPayload,
@@ -26,7 +28,7 @@ from finance_pipeline.tasks.chunker import (
     chunk_preserving_tables,
     extract_pdf_pages_markdown,
 )
-from finance_pipeline.tasks.embeddings import embed_texts
+from finance_pipeline.tasks.embeddings import call_openai_with_retry, embed_texts
 
 MIN_EXTRACTED_CHARS = 80
 MAX_SUMMARY_PROMPT_CHARS = 36_000
@@ -171,27 +173,34 @@ def call_llm_extractor(
 ) -> ExtractedReportPayload:
     api_key = settings.resolved_llm_api_key()
     if not api_key:
-        raise RuntimeError(
+        raise LLMSystemicError(
             "LLM_API_KEY (or OPENAI_API_KEY) is required to run PDF LLM extraction."
         )
 
     client = OpenAI(
         api_key=api_key,
         base_url=settings.resolved_llm_base_url(),
+        max_retries=0,
     )
-    response = client.chat.completions.create(
-        model=settings.llm_model,
-        temperature=0.1,
-        response_format={"type": "json_object"},
-        messages=[
-            {"role": "system", "content": SYSTEM_PROMPT},
-            {"role": "user", "content": _build_user_prompt(listing, pdf_text)},
-        ],
+    user_prompt = _build_user_prompt(listing, pdf_text)
+    response = call_openai_with_retry(
+        lambda: client.chat.completions.create(
+            model=settings.llm_model,
+            temperature=0.1,
+            response_format={"type": "json_object"},
+            messages=[
+                {"role": "system", "content": SYSTEM_PROMPT},
+                {"role": "user", "content": user_prompt},
+            ],
+        ),
+        operation="chat.completions.create",
     )
     content = response.choices[0].message.content
     if not content:
         raise ValueError(f"LLM returned empty content for {listing.doc_id}")
     parsed = json.loads(content)
+    if not isinstance(parsed, dict):
+        raise ValueError(f"LLM returned non-object JSON for {listing.doc_id}")
     if not parsed.get("broker"):
         parsed["broker"] = listing.broker
     if not parsed.get("as_of_period"):
@@ -228,13 +237,14 @@ def distill_chunks_to_english(
 
     api_key = settings.resolved_llm_api_key()
     if not api_key:
-        raise RuntimeError(
+        raise LLMSystemicError(
             "LLM_API_KEY (or OPENAI_API_KEY) is required to distill report chunks."
         )
 
     client = OpenAI(
         api_key=api_key,
         base_url=settings.resolved_llm_base_url(),
+        max_retries=0,
     )
     distilled: list[tuple[RawChunk, str]] = []
 
@@ -254,14 +264,17 @@ def distill_chunks_to_english(
             f"Distill these chunks to concise English:\n"
             f"{json.dumps(batch_payload, ensure_ascii=False)}"
         )
-        response = client.chat.completions.create(
-            model=settings.llm_model,
-            temperature=0.1,
-            response_format={"type": "json_object"},
-            messages=[
-                {"role": "system", "content": DISTILL_CHUNKS_SYSTEM_PROMPT},
-                {"role": "user", "content": user_msg},
-            ],
+        response = call_openai_with_retry(
+            lambda msg=user_msg: client.chat.completions.create(
+                model=settings.llm_model,
+                temperature=0.1,
+                response_format={"type": "json_object"},
+                messages=[
+                    {"role": "system", "content": DISTILL_CHUNKS_SYSTEM_PROMPT},
+                    {"role": "user", "content": msg},
+                ],
+            ),
+            operation="chat.completions.create(distill)",
         )
         content = response.choices[0].message.content
         if not content:
@@ -306,7 +319,7 @@ def _maybe_quarantine_local(pdf_path: Path, quarantine_dir: Path | None, reason:
         quarantine_pdf(pdf_path, quarantine_dir, reason)
 
 
-@task(name="extract-report-signal", retries=2, retry_delay_seconds=5)
+@task(name="extract-report-signal")
 def extract_report_signal(
     downloaded: DownloadedReport,
     max_pages: int | None = None,
@@ -342,15 +355,24 @@ def extract_report_signal(
 
     summary_input = select_report_text_for_summary(pages)
     extract_callable = extractor_fn or call_llm_extractor
-    payload = extract_callable(downloaded.listing, summary_input, settings)
-
-    raw_chunks = chunk_preserving_tables(
-        pages,
-        max_tokens=settings.chunk_max_tokens,
-        overlap_tokens=settings.chunk_overlap_tokens,
-    )
     distill_callable = chunk_distiller_fn or distill_chunks_to_english
-    distilled_pairs = distill_callable(downloaded.listing, payload, raw_chunks, settings)
+    try:
+        payload = extract_callable(downloaded.listing, summary_input, settings)
+        raw_chunks = chunk_preserving_tables(
+            pages,
+            max_tokens=settings.chunk_max_tokens,
+            overlap_tokens=settings.chunk_overlap_tokens,
+        )
+        distilled_pairs = distill_callable(downloaded.listing, payload, raw_chunks, settings)
+    except (json.JSONDecodeError, ValidationError, ValueError) as exc:
+        reason = f"llm_invalid_output: {exc}"
+        logger.warning(
+            "Quarantining %s due to invalid LLM output: %s",
+            downloaded.listing.doc_id,
+            reason,
+        )
+        _maybe_quarantine_local(downloaded.pdf_path, q_dir, reason)
+        return None, reason
 
     # Guarantee at least one derived summary chunk if all chunk distillations came back empty
     if not distilled_pairs and payload.english_summary.strip():

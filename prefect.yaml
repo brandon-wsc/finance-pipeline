@@ -38,3 +38,4 @@ deployments:
           EMBEDDING_DIMENSIONS: "1536"
           PDF_MAX_PAGES: "0"
           NAVER_REQUEST_DELAY_SECONDS: "1.0"
+          UPSERT_BATCH_SIZE: "5"
