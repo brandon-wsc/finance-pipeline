@@ -1,0 +1,309 @@
+[
+  {
+    "tw_code": "2330",
+    "tw_name": "台積電",
+    "us_ticker": "TSM",
+    "link_kind": "adr_1to1",
+    "polarity": "positive_readthrough",
+    "confidence": 1.0,
+    "relationship": "1:1 US ADR for TSMC (2330) on NYSE (ratio 1:5)",
+    "adr_exchange": "NYSE",
+    "adr_ratio": "1:5"
+  },
+  {
+    "tw_code": "2303",
+    "tw_name": "聯電",
+    "us_ticker": "UMC",
+    "link_kind": "adr_1to1",
+    "polarity": "positive_readthrough",
+    "confidence": 1.0,
+    "relationship": "1:1 US ADR for United Microelectronics (2303) on NYSE (ratio 1:5)",
+    "adr_exchange": "NYSE",
+    "adr_ratio": "1:5"
+  },
+  {
+    "tw_code": "3711",
+    "tw_name": "日月光投控",
+    "us_ticker": "ASX",
+    "link_kind": "adr_1to1",
+    "polarity": "positive_readthrough",
+    "confidence": 1.0,
+    "relationship": "1:1 US ADR for ASE Technology Holding (3711) on NYSE (ratio 1:2)",
+    "adr_exchange": "NYSE",
+    "adr_ratio": "1:2"
+  },
+  {
+    "tw_code": "2412",
+    "tw_name": "中華電",
+    "us_ticker": "CHT",
+    "link_kind": "adr_1to1",
+    "polarity": "positive_readthrough",
+    "confidence": 1.0,
+    "relationship": "1:1 US ADR for Chunghwa Telecom (2412) on NYSE (ratio 1:10)",
+    "adr_exchange": "NYSE",
+    "adr_ratio": "1:10"
+  },
+  {
+    "tw_code": "8150",
+    "tw_name": "南茂",
+    "us_ticker": "IMOS",
+    "link_kind": "adr_1to1",
+    "polarity": "positive_readthrough",
+    "confidence": 1.0,
+    "relationship": "1:1 US ADR for ChipMOS Technologies (8150) on NASDAQ (ratio 1:20)",
+    "adr_exchange": "NASDAQ",
+    "adr_ratio": "1:20"
+  },
+  {
+    "tw_code": "2330",
+    "tw_name": "台積電",
+    "us_ticker": "NVDA",
+    "link_kind": "customer",
+    "polarity": "positive_readthrough",
+    "confidence": 0.92,
+    "relationship": "Primary leading-edge foundry and CoWoS packaging partner for NVIDIA AI GPUs"
+  },
+  {
+    "tw_code": "2330",
+    "tw_name": "台積電",
+    "us_ticker": "AAPL",
+    "link_kind": "customer",
+    "polarity": "positive_readthrough",
+    "confidence": 0.92,
+    "relationship": "Sole leading-edge foundry for Apple A-series and M-series silicon"
+  },
+  {
+    "tw_code": "2330",
+    "tw_name": "台積電",
+    "us_ticker": "AMD",
+    "link_kind": "customer",
+    "polarity": "positive_readthrough",
+    "confidence": 0.88,
+    "relationship": "Primary leading-edge foundry for AMD EPYC CPUs and Instinct MI accelerators"
+  },
+  {
+    "tw_code": "2330",
+    "tw_name": "台積電",
+    "us_ticker": "AVGO",
+    "link_kind": "customer",
+    "polarity": "positive_readthrough",
+    "confidence": 0.85,
+    "relationship": "Primary leading-edge foundry and CoWoS partner for Broadcom custom AI ASICs"
+  },
+  {
+    "tw_code": "2330",
+    "tw_name": "台積電",
+    "us_ticker": "ASML",
+    "link_kind": "equipment_vendor",
+    "polarity": "positive_readthrough",
+    "confidence": 0.80,
+    "relationship": "Largest EUV lithography equipment customer for ASML"
+  },
+  {
+    "tw_code": "2317",
+    "tw_name": "鴻海",
+    "us_ticker": "AAPL",
+    "link_kind": "customer",
+    "polarity": "positive_readthrough",
+    "confidence": 0.90,
+    "relationship": "Largest iPhone and Apple hardware EMS assembly partner"
+  },
+  {
+    "tw_code": "2317",
+    "tw_name": "鴻海",
+    "us_ticker": "NVDA",
+    "link_kind": "customer",
+    "polarity": "positive_readthrough",
+    "confidence": 0.88,
+    "relationship": "Major GB200/GB300 AI server rack and compute-tray integrator for NVIDIA"
+  },
+  {
+    "tw_code": "2382",
+    "tw_name": "廣達",
+    "us_ticker": "NVDA",
+    "link_kind": "customer",
+    "polarity": "positive_readthrough",
+    "confidence": 0.88,
+    "relationship": "Leading hyperscale AI server ODM shipping NVIDIA GPU rack systems"
+  },
+  {
+    "tw_code": "2382",
+    "tw_name": "廣達",
+    "us_ticker": "MSFT",
+    "link_kind": "customer",
+    "polarity": "positive_readthrough",
+    "confidence": 0.82,
+    "relationship": "Key cloud and AI server ODM supplier to Microsoft Azure"
+  },
+  {
+    "tw_code": "2382",
+    "tw_name": "廣達",
+    "us_ticker": "META",
+    "link_kind": "customer",
+    "polarity": "positive_readthrough",
+    "confidence": 0.80,
+    "relationship": "Key cloud and AI server ODM supplier to Meta Platforms"
+  },
+  {
+    "tw_code": "3231",
+    "tw_name": "緯創",
+    "us_ticker": "NVDA",
+    "link_kind": "customer",
+    "polarity": "positive_readthrough",
+    "confidence": 0.88,
+    "relationship": "Primary GPU baseboard and compute board manufacturer for NVIDIA AI platforms"
+  },
+  {
+    "tw_code": "6669",
+    "tw_name": "緯穎",
+    "us_ticker": "META",
+    "link_kind": "customer",
+    "polarity": "positive_readthrough",
+    "confidence": 0.88,
+    "relationship": "Core direct-to-hyperscaler server ODM for Meta data centers"
+  },
+  {
+    "tw_code": "6669",
+    "tw_name": "緯穎",
+    "us_ticker": "MSFT",
+    "link_kind": "customer",
+    "polarity": "positive_readthrough",
+    "confidence": 0.85,
+    "relationship": "Core direct-to-hyperscaler server ODM for Microsoft Azure"
+  },
+  {
+    "tw_code": "6669",
+    "tw_name": "緯穎",
+    "us_ticker": "AMZN",
+    "link_kind": "customer",
+    "polarity": "positive_readthrough",
+    "confidence": 0.82,
+    "relationship": "Custom ASIC AI server ODM partner for AWS Trainium infrastructure"
+  },
+  {
+    "tw_code": "2308",
+    "tw_name": "台達電",
+    "us_ticker": "NVDA",
+    "link_kind": "customer",
+    "polarity": "positive_readthrough",
+    "confidence": 0.84,
+    "relationship": "Leading AI server power supply and liquid cooling subsystem supplier"
+  },
+  {
+    "tw_code": "2308",
+    "tw_name": "台達電",
+    "us_ticker": "VRT",
+    "link_kind": "direct_peer",
+    "polarity": "positive_readthrough",
+    "confidence": 0.78,
+    "relationship": "Data center power and thermal management demand readthrough peer to Vertiv"
+  },
+  {
+    "tw_code": "3017",
+    "tw_name": "奇鋐",
+    "us_ticker": "NVDA",
+    "link_kind": "customer",
+    "polarity": "positive_readthrough",
+    "confidence": 0.84,
+    "relationship": "Key 3D VC and liquid cooling cold-plate supplier for NVIDIA AI servers"
+  },
+  {
+    "tw_code": "2454",
+    "tw_name": "聯發科",
+    "us_ticker": "QCOM",
+    "link_kind": "direct_peer",
+    "polarity": "mixed_readthrough",
+    "confidence": 0.82,
+    "relationship": "Direct smartphone SoC competitor and Android handset demand peer to Qualcomm"
+  },
+  {
+    "tw_code": "2454",
+    "tw_name": "聯發科",
+    "us_ticker": "ARM",
+    "link_kind": "supplier",
+    "polarity": "positive_readthrough",
+    "confidence": 0.80,
+    "relationship": "Major Arm architecture royalty-bearing mobile and edge SoC licensee"
+  },
+  {
+    "tw_code": "3711",
+    "tw_name": "日月光投控",
+    "us_ticker": "NVDA",
+    "link_kind": "customer",
+    "polarity": "positive_readthrough",
+    "confidence": 0.82,
+    "relationship": "Leading OSAT advanced packaging and testing partner for AI accelerators"
+  },
+  {
+    "tw_code": "3661",
+    "tw_name": "世芯-KY",
+    "us_ticker": "AMZN",
+    "link_kind": "customer",
+    "polarity": "positive_readthrough",
+    "confidence": 0.86,
+    "relationship": "Custom AI ASIC design-service partner for AWS cloud silicon"
+  },
+  {
+    "tw_code": "2345",
+    "tw_name": "智邦",
+    "us_ticker": "ANET",
+    "link_kind": "direct_peer",
+    "polarity": "positive_readthrough",
+    "confidence": 0.82,
+    "relationship": "400G/800G white-box AI networking switch demand readthrough peer to Arista"
+  },
+  {
+    "tw_code": "2376",
+    "tw_name": "技嘉",
+    "us_ticker": "NVDA",
+    "link_kind": "customer",
+    "polarity": "positive_readthrough",
+    "confidence": 0.80,
+    "relationship": "AI server and GPU board partner with high NVIDIA data center exposure"
+  },
+  {
+    "tw_code": "3008",
+    "tw_name": "大立光",
+    "us_ticker": "AAPL",
+    "link_kind": "customer",
+    "polarity": "positive_readthrough",
+    "confidence": 0.86,
+    "relationship": "Primary high-end smartphone camera lens supplier for Apple iPhone"
+  },
+  {
+    "tw_code": "4938",
+    "tw_name": "和碩",
+    "us_ticker": "AAPL",
+    "link_kind": "customer",
+    "polarity": "positive_readthrough",
+    "confidence": 0.82,
+    "relationship": "Secondary iPhone and Apple consumer hardware EMS assembler"
+  },
+  {
+    "tw_code": "2327",
+    "tw_name": "國巨",
+    "us_ticker": "TXN",
+    "link_kind": "direct_peer",
+    "polarity": "positive_readthrough",
+    "confidence": 0.75,
+    "relationship": "Broad industrial and automotive electronic component cycle readthrough peer"
+  },
+  {
+    "tw_code": "5347",
+    "tw_name": "世界",
+    "us_ticker": "TXN",
+    "link_kind": "direct_peer",
+    "polarity": "positive_readthrough",
+    "confidence": 0.76,
+    "relationship": "TPEx mature-node specialty foundry (PMIC/DDIC) demand readthrough peer"
+  },
+  {
+    "tw_code": "6488",
+    "tw_name": "環球晶",
+    "us_ticker": "TSM",
+    "link_kind": "supplier",
+    "polarity": "positive_readthrough",
+    "confidence": 0.80,
+    "relationship": "TPEx silicon wafer supplier providing upstream semiconductor utilization readthrough"
+  }
+]

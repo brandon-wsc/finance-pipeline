@@ -2,318 +2,290 @@ from __future__ import annotations
 
 import json
 import sys
-from collections.abc import Sequence
 from datetime import UTC, datetime
 
+import psycopg
 import pytest
 
-from finance_pipeline.config import Settings
-from finance_pipeline.db import retrieval
-from finance_pipeline.db.connection import ensure_schema, get_connection
-from finance_pipeline.db.retrieval import run_query
-from finance_pipeline.db.seed import seed_kr_us_adr_map
-from finance_pipeline.models import (
-    ExtractedReportPayload,
-    ExtractedSignal,
-    ReportListing,
-    SignalChunk,
-    USLinkCandidate,
+from finance_pipeline.config import DEFAULT_ENTITY_LINKS_SEED_PATH
+from finance_pipeline.domain import (
+    AdrEntityLink,
+    ImpactDirection,
+    Market,
+    ObservedAtPrecision,
+    RevenueQuery,
+    SignalKind,
+    SignalQuery,
+    SourceOrigin,
+    YearMonth,
+    load_entity_links_seed,
+    parse_snapshot_payload,
+    parse_tw_code,
+    parse_us_ticker,
 )
-from finance_pipeline.tasks.naver_fetcher import build_doc_id
-from finance_pipeline.tasks.upsert_signals import (
-    get_existing_doc_ids,
-    record_quarantine,
-    upsert_signals,
-)
+from finance_pipeline.store import SignalStore, query_main
 
 pytestmark = pytest.mark.integration
 
-DIMENSIONS = 1536
 
-
-def _unit_vector(index: int) -> list[float]:
-    return [1.0 if i == index else 0.0 for i in range(DIMENSIONS)]
-
-
-def _listing(
+def _row(
     *,
-    nid: str,
-    krx_code: str | None,
-    published_at: datetime,
-) -> ReportListing:
-    doc_id = build_doc_id("company", nid)
-    return ReportListing(
-        report_type="company",
-        nid=nid,
-        doc_id=doc_id,
-        krx_code=krx_code,
-        subject_name="Fictional Co",
-        title=f"Report {doc_id}",
-        broker="TestBroker",
-        published_date=published_at.date().isoformat(),
-        published_at=published_at,
-        detail_url=f"https://example.test/{doc_id}",
-    )
-
-
-def _seed_signal(
-    db_url: str,
-    *,
-    nid: str,
-    us_ticker: str,
-    published_at: datetime,
-    chunks: Sequence[tuple[int, int, str, list[float]]],
-) -> None:
-    signal = ExtractedSignal(
-        listing=_listing(nid=nid, krx_code=None, published_at=published_at),
-        extracted=ExtractedReportPayload(
-            broker="TestBroker",
-            english_summary="Fictional summary.",
-            us_links=[
-                USLinkCandidate(
-                    us_ticker=us_ticker,
-                    mapping_type="explicit",
-                    confidence=0.9,
-                    impact_direction="positive",
-                    relationship="test link",
-                    evidence_quote="test evidence",
-                )
-            ],
-        ),
-        chunks=[
-            SignalChunk(
-                page_number=page_number,
-                chunk_index=chunk_index,
-                content=content,
-                embedding=embedding,
-            )
-            for page_number, chunk_index, content, embedding in chunks
-        ],
-    )
-    upsert_signals.fn(signals=[signal], database_url=db_url)
-
-
-def _seed_retrieval_fixtures(db_url: str) -> tuple[list[float], list[float]]:
-    e0 = _unit_vector(0)
-    e1 = _unit_vector(1)
-    _seed_signal(
-        db_url,
-        nid="a",
-        us_ticker="NVDA",
-        published_at=datetime(2026, 12, 20, tzinfo=UTC),
-        chunks=[
-            (1, 0, "HBM3E supply expands through 2026.", e0),
-            (2, 1, "Foundry capacity remains tight.", e1),
-        ],
-    )
-    _seed_signal(
-        db_url,
-        nid="b",
-        us_ticker="AMD",
-        published_at=datetime(2026, 12, 23, tzinfo=UTC),
-        chunks=[
-            (1, 0, "Accelerator customer risk rises.", e0),
-        ],
-    )
-    return e0, e1
-
-
-def test_schema_and_seed_idempotent(clean_db: str) -> None:
-    ensure_schema(clean_db)
-    ensure_schema(clean_db)
-    first_count = seed_kr_us_adr_map.fn(database_url=clean_db)
-    second_count = seed_kr_us_adr_map.fn(database_url=clean_db)
-
-    assert first_count == 8
-    assert second_count == 8
-    with get_connection(clean_db) as conn, conn.cursor() as cur:
-        cur.execute("SELECT COUNT(*) FROM kr_us_adr_map")
-        row = cur.fetchone()
-    assert row is not None
-    assert row[0] == 8
-
-
-def test_upsert_idempotency_and_link_merge(clean_db: str) -> None:
-    assert seed_kr_us_adr_map.fn(database_url=clean_db) == 8
-    listing = _listing(
-        nid="777",
-        krx_code="105560",
-        published_at=datetime(2026, 12, 24, tzinfo=UTC),
-    )
-    signal = ExtractedSignal(
-        listing=listing,
-        extracted=ExtractedReportPayload(
-            broker="TestBroker",
-            rating="Buy",
-            english_summary="Fictional summary.",
-            us_links=[
-                USLinkCandidate(
-                    us_ticker="NVDA",
-                    mapping_type="supply_chain_prior",
-                    confidence=0.8,
-                ),
-                USLinkCandidate(
-                    us_ticker="KB",
-                    mapping_type="explicit",
-                    confidence=0.6,
-                ),
-            ],
-        ),
-        chunks=[
-            SignalChunk(
-                page_number=1,
-                chunk_index=0,
-                content="Chunk zero content.",
-                embedding=_unit_vector(0),
-            ),
-            SignalChunk(
-                page_number=2,
-                chunk_index=1,
-                content="Chunk one content.",
-                embedding=_unit_vector(1),
-            ),
-        ],
-    )
-
-    record_quarantine(clean_db, listing, "stale failure")
-    assert get_existing_doc_ids(clean_db, [listing.doc_id]) == {listing.doc_id}
-
-    first = upsert_signals.fn(signals=[signal], database_url=clean_db)
-    second = upsert_signals.fn(signals=[signal], database_url=clean_db)
-
-    assert first.signal_ids == second.signal_ids
-    assert len(second.signal_ids) == 1
-    with get_connection(clean_db) as conn, conn.cursor() as cur:
-        cur.execute("SELECT COUNT(*) FROM cross_market_signals")
-        signal_row = cur.fetchone()
-        assert signal_row is not None
-        assert signal_row[0] == 1
-
-        cur.execute("SELECT us_ticker, mapping_type FROM signal_us_links ORDER BY us_ticker")
-        links = cur.fetchall()
-        assert links == [("KB", "adr_1to1"), ("NVDA", "supply_chain_prior")]
-
-        cur.execute("SELECT COUNT(*) FROM signal_chunks")
-        chunk_row = cur.fetchone()
-        assert chunk_row is not None
-        assert chunk_row[0] == 2
-
-        cur.execute(
-            "SELECT COUNT(*) FROM signal_quarantine WHERE source_doc_id = %s",
-            (listing.doc_id,),
-        )
-        quarantine_row = cur.fetchone()
-        assert quarantine_row is not None
-        assert quarantine_row[0] == 0
-
-    assert get_existing_doc_ids(clean_db, [listing.doc_id]) == {listing.doc_id}
-
-
-def test_hybrid_retrieval_filters_and_ranking(clean_db: str) -> None:
-    e0, _e1 = _seed_retrieval_fixtures(clean_db)
-    settings = Settings(_env_file=None)  # type: ignore[call-arg]
-
-    def embed_e0(_query: str) -> list[float]:
-        return e0
-
-    unfiltered = run_query(
-        "HBM3E supply",
-        settings=settings,
-        database_url=clean_db,
-        embed_fn=embed_e0,
-    )
-    by_key = {(result.source_doc_id, result.chunk_index): result for result in unfiltered}
-    assert ("kr_company_a", 0) in by_key
-    assert ("kr_company_a", 1) in by_key
-    assert ("kr_company_b", 0) in by_key
-    assert by_key[("kr_company_a", 0)].rrf_score > 0
-    assert by_key[("kr_company_b", 0)].rrf_score > 0
-    assert (
-        by_key[("kr_company_a", 0)].dense_similarity
-        > by_key[("kr_company_a", 1)].dense_similarity
-    )
-
-    nvda_results = run_query(
-        "HBM3E supply",
-        settings=settings,
-        database_url=clean_db,
-        us_ticker="NVDA",
-        embed_fn=embed_e0,
-    )
-    assert {result.source_doc_id for result in nvda_results} == {"kr_company_a"}
-    assert {result.chunk_index for result in nvda_results} == {0, 1}
-
-    as_of_results = run_query(
-        "HBM3E supply",
-        settings=settings,
-        database_url=clean_db,
-        as_of=datetime(2026, 12, 21, tzinfo=UTC),
-        embed_fn=embed_e0,
-    )
-    assert {result.source_doc_id for result in as_of_results} == {"kr_company_a"}
-
-    boundary_results = run_query(
-        "HBM3E supply",
-        settings=settings,
-        database_url=clean_db,
-        as_of=datetime(2026, 12, 20, tzinfo=UTC),
-        embed_fn=embed_e0,
-    )
-    assert {result.source_doc_id for result in boundary_results} == {"kr_company_a"}
-
-    lexical_results = run_query(
-        "foundry",
-        settings=settings,
-        database_url=clean_db,
-        embed_fn=embed_e0,
-    )
-    lexical_hits = {
-        result.chunk_index
-        for result in lexical_results
-        if result.source_doc_id == "kr_company_a" and result.lexical_score > 0
+    report_date: str,
+    period_ym: str,
+    code: str = "2330",
+    name: str = "台積電",
+    revenue: str = "260000000",
+    yoy: str = "35.2",
+    ytd: str = "550000000",
+    ytd_yoy: str = "28.4",
+) -> dict[str, str]:
+    return {
+        "出表日期": report_date,
+        "資料年月": period_ym,
+        "公司代號": code,
+        "公司名稱": name,
+        "產業別": "半導體業",
+        "營業收入-當月營收": revenue,
+        "營業收入-上月營收": "290000000",
+        "營業收入-去年當月營收": "192300000",
+        "營業收入-上月比較增減(%)": "-10.34",
+        "營業收入-去年同月增減(%)": yoy,
+        "累計營業收入-當月累計營收": ytd,
+        "累計營業收入-去年累計營收": "428300000",
+        "累計營業收入-前期比較增減(%)": ytd_yoy,
+        "備註": "-",
     }
-    assert 1 in lexical_hits
 
-    top_one = run_query(
-        "HBM3E supply",
-        settings=settings,
-        database_url=clean_db,
-        top_k=1,
-        embed_fn=embed_e0,
+
+def test_schema_seed_and_pit_restatement_lifecycle(clean_db: str) -> None:
+    store = SignalStore(clean_db)
+    store.ensure_schema()
+    store.ensure_schema()
+
+    links = load_entity_links_seed(DEFAULT_ENTITY_LINKS_SEED_PATH)
+    synced = store.sync_entity_links(links)
+    assert synced == len(links)
+    assert store.sync_entity_links(links) == len(links)
+
+    t1 = datetime(2026, 3, 10, 11, 0, tzinfo=UTC)
+    t2 = datetime(2026, 3, 11, 11, 0, tzinfo=UTC)
+    t3 = datetime(2026, 3, 15, 11, 0, tzinfo=UTC)
+
+    # Day 1: Feb 2026 initial filing (plus one malformed row for quarantine)
+    snap1 = parse_snapshot_payload(
+        market=Market.TWSE,
+        raw_bytes=json.dumps(
+            [
+                _row(report_date="1150310", period_ym="11502", revenue="260000000", ytd_yoy="28.4"),
+                _row(report_date="BADDATE", period_ym="11502", code="9999"),
+            ]
+        ).encode("utf-8"),
+        source_url="https://openapi.twse.com.tw/v1/opendata/t187ap05_L",
+        observed_at=t1,
     )
-    assert len(top_one) == 1
+    res1 = store.ingest_snapshot(snap1)
+    assert res1.snapshot_skipped is False
+    assert res1.rows_inserted == 1
+    assert res1.rows_quarantined == 1
+    # Feb emits 2 signals: standalone monthly_revenue + lny_combined_jan_feb
+    assert res1.signals_emitted == 2
+
+    # Exact duplicate payload re-fetch => skipped no-op
+    res1_dup = store.ingest_snapshot(snap1)
+    assert res1_dup.snapshot_skipped is True
+    assert res1_dup.rows_inserted == 0
+
+    # Day 2: TWSE bumps 出表日期 only, numbers unchanged => zero new revision!
+    snap2 = parse_snapshot_payload(
+        market=Market.TWSE,
+        raw_bytes=json.dumps(
+            [_row(report_date="1150311", period_ym="11502", revenue="260000000", ytd_yoy="28.4")]
+        ).encode("utf-8"),
+        source_url="https://openapi.twse.com.tw/v1/opendata/t187ap05_L",
+        observed_at=t2,
+    )
+    res2 = store.ingest_snapshot(snap2)
+    assert res2.snapshot_skipped is False
+    assert res2.rows_inserted == 0
+    assert res2.rows_unchanged == 1
+
+    # Day 5: Restatement (revenue revised to 265,000,000, ytd_yoy revised to 30.1%)
+    snap3 = parse_snapshot_payload(
+        market=Market.TWSE,
+        raw_bytes=json.dumps(
+            [_row(report_date="1150315", period_ym="11502", revenue="265000000", ytd_yoy="30.1")]
+        ).encode("utf-8"),
+        source_url="https://openapi.twse.com.tw/v1/opendata/t187ap05_L",
+        observed_at=t3,
+    )
+    res3 = store.ingest_snapshot(snap3)
+    assert res3.rows_inserted == 1
+    assert res3.signals_emitted == 2
+
+    # Point-in-Time check before restatement sees 260,000,000; after sees 265,000,000
+    before = store.get_revenue(
+        RevenueQuery(
+            as_of=datetime(2026, 3, 12, 0, 0, tzinfo=UTC),
+            company_codes=(parse_tw_code("2330"),),
+        )
+    )
+    after = store.get_revenue(
+        RevenueQuery(
+            as_of=datetime(2026, 3, 16, 0, 0, tzinfo=UTC),
+            company_codes=(parse_tw_code("2330"),),
+        )
+    )
+    history = store.get_revenue(
+        RevenueQuery(
+            company_codes=(parse_tw_code("2330"),),
+            period_start=YearMonth(2026, 2),
+            period_end=YearMonth(2026, 2),
+            include_history=True,
+        )
+    )
+    assert len(before) == 1 and before[0].revenue.revenue_k == 260_000_000
+    assert len(after) == 1 and after[0].revenue.revenue_k == 265_000_000
+    assert [r.revision_no for r in history] == [1, 2]
+    assert history[1].prior_revision_revenue_k == 260_000_000
+
+    # Signal query defaults: exclude_lny_distorted=True & dedupe_revisions=True
+    clean_signals = store.get_signals(
+        SignalQuery(
+            us_tickers=(parse_us_ticker("NVDA"),),
+            as_of=datetime(2026, 3, 16, 0, 0, tzinfo=UTC),
+        )
+    )
+    assert len(clean_signals) == 1
+    assert clean_signals[0].signal.report_type is SignalKind.LNY_COMBINED_JAN_FEB
+    assert clean_signals[0].links[0].impact_direction is ImpactDirection.POSITIVE
+    assert clean_signals[0].signal.payload["revenue_k"] == 265_000_000
+
+    # Out-of-order historical backfill for an earlier period works cleanly without touching live rows
+    backfill = parse_snapshot_payload(
+        market=Market.TWSE,
+        raw_bytes=json.dumps(
+            [_row(report_date="1150210", period_ym="11501", revenue="290000000", yoy="40.0")]
+        ).encode("utf-8"),
+        source_url="backfill://local",
+        observed_at=datetime(2026, 2, 10, 15, 59, 59, tzinfo=UTC),
+        source_origin=SourceOrigin.HISTORICAL_BACKFILL,
+        observed_at_precision=ObservedAtPrecision.ESTIMATED_FILING_DEADLINE,
+    )
+    bf_res = store.ingest_snapshot(backfill)
+    assert bf_res.rows_inserted == 1
+
+    # Verify quarantine row recorded with source_market='TW' and market='TWSE'
+    with psycopg.connect(clean_db, prepare_threshold=None) as conn, conn.cursor() as cur:
+        cur.execute("SELECT source_market, market FROM signal_quarantine;")
+        assert cur.fetchall() == [("TW", "TWSE")]
 
 
-def test_cli_end_to_end_against_postgres(
+def test_query_cli_end_to_end(
     clean_db: str,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    e0, _e1 = _seed_retrieval_fixtures(clean_db)
+    store = SignalStore(clean_db)
+    store.sync_entity_links(load_entity_links_seed(DEFAULT_ENTITY_LINKS_SEED_PATH))
+    snap = parse_snapshot_payload(
+        market=Market.TWSE,
+        raw_bytes=json.dumps(
+            [_row(report_date="1150410", period_ym="11503", revenue="280000000", yoy="22.5")]
+        ).encode("utf-8"),
+        source_url="https://openapi.twse.com.tw/v1/opendata/t187ap05_L",
+        observed_at=datetime(2026, 4, 10, 11, 0, tzinfo=UTC),
+    )
+    store.ingest_snapshot(snap)
 
-    def fake_embed_texts(_texts: Sequence[str], _settings: Settings) -> list[list[float]]:
-        return [e0]
-
+    monkeypatch.setenv("DATABASE_URL", clean_db)
     monkeypatch.setattr(
         sys,
         "argv",
-        [
-            "kr-query",
-            "HBM3E supply",
-            "--us-ticker",
-            "NVDA",
-            "--as-of",
-            "2026-12-20",
-            "--json",
-            "--top-k",
-            "1",
-        ],
+        ["tw-query", "--us-ticker", "TSM", "--as-of", "2026-04-10", "--json"],
     )
-    monkeypatch.setattr(retrieval, "embed_texts", fake_embed_texts)
-    monkeypatch.setenv("DATABASE_URL", clean_db)
+    query_main()
+    output = json.loads(capsys.readouterr().out)
+    assert len(output) == 1
+    assert output[0]["source_ticker"] == "2330"
+    assert output[0]["links"][0]["us_ticker"] == "TSM"
+    assert output[0]["links"][0]["impact_direction"] == "positive"
 
-    retrieval.main()
 
-    payload = json.loads(capsys.readouterr().out)
-    assert len(payload) == 1
-    assert payload[0]["source_doc_id"] == "kr_company_a"
+def test_sync_entity_links_repoints_active_adr_link(clean_db: str) -> None:
+    store = SignalStore(clean_db)
+    store.ensure_schema()
+    seed = load_entity_links_seed(DEFAULT_ENTITY_LINKS_SEED_PATH)
+    store.sync_entity_links(seed)
+
+    repointed = tuple(
+        AdrEntityLink(
+            tw_code=link.tw_code,
+            tw_name=link.tw_name,
+            us_ticker=parse_us_ticker("TSMC"),
+            relationship="1:1 US ADR (repointed)",
+            adr_exchange="NYSE",
+            adr_ratio="1:5",
+        )
+        if isinstance(link, AdrEntityLink) and str(link.tw_code) == "2330"
+        else link
+        for link in seed
+    )
+    assert store.sync_entity_links(repointed) == len(repointed)
+
+    with psycopg.connect(clean_db, prepare_threshold=None) as conn, conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT us_ticker, active FROM tw_us_entity_links
+            WHERE tw_code = '2330' AND link_kind = 'adr_1to1'
+            ORDER BY us_ticker;
+            """
+        )
+        assert cur.fetchall() == [("TSM", False), ("TSMC", True)]
+
+
+def test_prior_jan_signal_content_is_immutable_across_backfill_and_relink(clean_db: str) -> None:
+    store = SignalStore(clean_db)
+    store.ensure_schema()
+    store.sync_entity_links(load_entity_links_seed(DEFAULT_ENTITY_LINKS_SEED_PATH))
+
+    live = parse_snapshot_payload(
+        market=Market.TWSE,
+        raw_bytes=json.dumps(
+            [_row(report_date="1150210", period_ym="11501", revenue="290000000", yoy="40.0")]
+        ).encode("utf-8"),
+        source_url="https://openapi.twse.com.tw/v1/opendata/t187ap05_L",
+        observed_at=datetime(2026, 2, 10, 11, 0, tzinfo=UTC),
+    )
+    store.ingest_snapshot(live)
+
+    select_sql = """
+        SELECT source_doc_id, title, english_summary, tags, payload, updated_at
+        FROM cross_market_signals
+        WHERE source_ticker = '2330' AND as_of_period = '2026-01'
+    """
+    with psycopg.connect(clean_db, prepare_threshold=None) as conn, conn.cursor() as cur:
+        cur.execute(select_sql)
+        before = cur.fetchall()
+    assert len(before) == 1
+    assert before[0][4]["revision_no"] == 1
+    assert "lny_distorted" in before[0][3]
+    assert "monthly_revenue" in before[0][3]
+
+    backfill = parse_snapshot_payload(
+        market=Market.TWSE,
+        raw_bytes=json.dumps(
+            [_row(report_date="1150209", period_ym="11501", revenue="285000000", yoy="38.0")]
+        ).encode("utf-8"),
+        source_url="backfill://local",
+        observed_at=datetime(2026, 2, 9, 8, 0, tzinfo=UTC),
+        source_origin=SourceOrigin.HISTORICAL_BACKFILL,
+        observed_at_precision=ObservedAtPrecision.ESTIMATED_FILING_DEADLINE,
+    )
+    store.ingest_snapshot(backfill)
+    store.relink_signals()
+
+    with psycopg.connect(clean_db, prepare_threshold=None) as conn, conn.cursor() as cur:
+        cur.execute(select_sql + " ORDER BY published_at;")
+        rows = cur.fetchall()
+    assert len(rows) == 2
+    assert rows[1] == before[0]

@@ -1,3 +1,3 @@
-from finance_pipeline.flows.kr_research import kr_research_flow
+from finance_pipeline.flows.tw_revenue_flow import tw_revenue_flow
 
-__all__ = ["kr_research_flow"]
+__all__ = ["tw_revenue_flow"]

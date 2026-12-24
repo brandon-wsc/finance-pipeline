@@ -1,18 +1,14 @@
 [project]
 name = "finance-pipeline"
-version = "0.1.0"
-description = "Prefect + PostgreSQL ingestion pipeline for Korean broker research reports mapped to US tickers"
+version = "0.2.0"
+description = "Prefect + PostgreSQL Point-in-Time ingestion pipeline for TWSE/TPEx OpenAPI monthly revenue mapped to US equities"
 requires-python = ">=3.11.5,<3.14"
 dependencies = [
-    "beautifulsoup4>=4.12.3",
     "httpx>=0.27.2",
-    "openai>=1.55.0",
-    "pdfplumber>=0.11.4",
     "prefect>=3.1.0",
     "psycopg[binary]>=3.2.3",
     "pydantic>=2.9.0",
     "pydantic-settings>=2.6.0",
-    "pymupdf>=1.24.14",
 ]
 
 [dependency-groups]
@@ -23,9 +19,9 @@ dev = [
 ]
 
 [project.scripts]
-kr-research-flow = "finance_pipeline.flows.kr_research:main"
-kr-seed-adr = "finance_pipeline.db.seed:main"
-kr-query = "finance_pipeline.db.retrieval:main"
+tw-revenue-flow = "finance_pipeline.flows.tw_revenue_flow:main"
+tw-seed-links = "finance_pipeline.store:seed_main"
+tw-query = "finance_pipeline.store:query_main"
 
 [build-system]
 requires = ["hatchling"]
@@ -57,5 +53,5 @@ reportMissingTypeStubs = false
 testpaths = ["tests"]
 addopts = "-q"
 markers = [
-    "integration: requires a live Postgres+pgvector database at TEST_DATABASE_URL",
+    "integration: requires a live PostgreSQL database with btree_gist at TEST_DATABASE_URL",
 ]

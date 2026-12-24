@@ -4,7 +4,7 @@ Short map for coding agents. Prefer these sources over inventing parallel docs o
 
 ## What this is
 
-Prefect + PostgreSQL ingestion pipeline for Korean broker research reports (Naver Finance), mapping KR reports to US tickers via a static 1:1 ADR lookup table (`kr_us_adr_map`) and LLM-assisted supply-chain/peer extraction (`signal_us_links`).
+Prefect + PostgreSQL Point-in-Time ingestion pipeline for Taiwan monthly operating revenue from official **TWSE OpenAPI** (`t187ap05_L`) and **TPEx OpenAPI** (`mopsfin_t187ap05_O`), archiving immutable snapshots, versioning canonical revisions via SCD Type 2 `TSTZRANGE`, applying Jan–Feb Lunar New Year denoising, and mapping TW issuers to US tickers (`tw_us_entity_links` → `cross_market_signals` + `signal_us_links`).
 
 ## Single sources of truth
 
@@ -12,15 +12,16 @@ Prefect + PostgreSQL ingestion pipeline for Korean broker research reports (Nave
 |---------|-----------|-------|
 | Domain glossary | [`CONTEXT.md`](CONTEXT.md) | Terms only — no implementation |
 | Active decisions (ADR) | [`docs/adr/`](docs/adr/) | Active decisions only (git keeps history); ADR changes (create/rewrite/delete) require human approval |
-| Database schema | [`src/finance_pipeline/db/schema.sql`](src/finance_pipeline/db/schema.sql) | Postgres + `pgvector` DDL for `kr_us_adr_map`, `cross_market_signals`, `signal_us_links`, `signal_chunks`, `signal_quarantine` |
-| Static ADR seed | [`data/seeds/kr_us_adr_map.json`](data/seeds/kr_us_adr_map.json) | 1:1 KRX-to-US ADR mappings |
+| Database schema | [`src/finance_pipeline/db/schema.sql`](src/finance_pipeline/db/schema.sql) | Pure relational Postgres + `btree_gist` DDL (no `pgvector`) for `raw_revenue_snapshots`, `tw_monthly_revenue`, `tw_us_entity_links`, `cross_market_signals`, `signal_us_links`, `signal_quarantine`, and PiT views |
+| TW-US entity links seed | [`data/seeds/tw_us_entity_links.json`](data/seeds/tw_us_entity_links.json) | Unified 1:1 TW-to-US ADRs and N:M supply-chain/peer mappings |
 
 ## Hard boundaries
 
-1. **No raw PDF redistribution** — Store metadata, English summary, tags, and source URL in PostgreSQL; never store or commit raw broker PDFs.
-2. **Look-ahead safety** — Track both `published_at` (`TIMESTAMPTZ`) and `as_of_period` (`TEXT`) on `cross_market_signals`; keep `impact_direction` on `signal_us_links`, never on `cross_market_signals`.
-3. **Deterministic idempotency** — Build `source_doc_id = f"kr_{report_type}_{nid}"`; upsert `cross_market_signals` on `(source_market, source_doc_id)` and `signal_us_links` on `(signal_id, us_ticker)`.
-4. **No Finnhub Prefect pipeline** — Keep scope single-source (`KR` only) with static ADR lookup + LLM-assisted mapping.
+1. **Official open data only** — Ingest only compliant TWSE/TPEx OpenAPI data (Taiwan Open Government Data License); never scrape copyrighted broker PDFs or commit raw broker research.
+2. **Look-ahead safety & Point-in-Time versioning** — Separate `observed_at`/`published_at` (`TIMESTAMPTZ`) from `as_of_period` (`YYYY-MM`); enforce non-overlapping `valid_period` ranges in Postgres; keep `impact_direction` strictly on `signal_us_links`, never on `cross_market_signals`.
+3. **Lunar New Year denoising without retroactive mutation** — Flag standalone Jan/Feb signals as `lny_distorted` with `impact_direction = 'neutral'`, and emit a separate `lny_combined_jan_feb` signal on Feb observation using native YTD figures without mutating prior Jan signals.
+4. **Deterministic idempotency** — Deduplicate raw snapshots on `(market, source_origin, payload_sha256)`, exclude `report_date` from `content_sha256` so daily re-exports no-op, and upsert `cross_market_signals` on `(source_market, source_doc_id)` and `signal_us_links` on `(signal_id, us_ticker)`.
+5. **Pure relational stack** — No `pgvector`, no `signal_chunks`, no PDF parsers, and no LLM dependencies.
 
 ## Branching & PRs
 
