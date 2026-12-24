@@ -1,12 +1,18 @@
 from __future__ import annotations
 
+import json
 from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
+import httpx
+import openai
 import pymupdf
+import pytest
 
 from finance_pipeline.config import Settings
+from finance_pipeline.errors import LLMSystemicError, LLMTransientError
 from finance_pipeline.models import (
     DownloadedReport,
     ExtractedReportPayload,
@@ -14,8 +20,10 @@ from finance_pipeline.models import (
     ReportListing,
     USLinkCandidate,
 )
+from finance_pipeline.tasks.embeddings import call_openai_with_retry, embed_texts
 from finance_pipeline.tasks.pdf_extractor import (
     _sanitize_llm_links,
+    call_llm_extractor,
     extract_pdf_text,
     extract_report_signal,
     format_chunk_context_header,
@@ -167,3 +175,165 @@ def test_extract_report_signal_builds_derived_english_chunks_with_embeddings(
     assert len(signal.chunks) >= 1
     assert "Linked US: NVDA" in signal.chunks[0].content
     assert len(signal.chunks[0].embedding) == 1536
+
+
+def _mock_httpx_request(url: str = "https://openrouter.ai/api/v1/chat/completions") -> Any:
+    return httpx.Request("POST", url)
+
+
+def _mock_httpx_response(status_code: int) -> Any:
+    return httpx.Response(status_code=status_code, request=_mock_httpx_request())
+
+
+def test_call_openai_with_retry_classifies_systemic_vs_transient(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    slept: list[float] = []
+    monkeypatch.setattr("finance_pipeline.tasks.embeddings.time.sleep", slept.append)
+
+    calls = {"n": 0}
+
+    def raise_401() -> None:
+        calls["n"] += 1
+        raise openai.AuthenticationError(
+            "invalid api key",
+            response=_mock_httpx_response(401),
+            body=None,
+        )
+
+    with pytest.raises(LLMSystemicError):
+        call_openai_with_retry(raise_401, operation="test", max_retries=3)
+    assert calls["n"] == 1
+    assert slept == []
+
+    calls["n"] = 0
+
+    def raise_402() -> None:
+        calls["n"] += 1
+        raise openai.APIStatusError(
+            "payment required",
+            response=_mock_httpx_response(402),
+            body=None,
+        )
+
+    with pytest.raises(LLMSystemicError):
+        call_openai_with_retry(raise_402, operation="test", max_retries=3)
+    assert calls["n"] == 1
+    assert slept == []
+
+    calls["n"] = 0
+
+    def raise_429() -> None:
+        calls["n"] += 1
+        raise openai.RateLimitError(
+            "rate limited",
+            response=_mock_httpx_response(429),
+            body=None,
+        )
+
+    with pytest.raises(LLMTransientError):
+        call_openai_with_retry(raise_429, operation="test", max_retries=3, base_delay_seconds=0.1)
+    assert calls["n"] == 3
+    assert len(slept) == 2
+
+    slept.clear()
+    calls["n"] = 0
+
+    def raise_timeout() -> None:
+        calls["n"] += 1
+        raise openai.APITimeoutError(
+            request=_mock_httpx_request("https://openrouter.ai/api/v1/embeddings")
+        )
+
+    with pytest.raises(LLMTransientError):
+        call_openai_with_retry(raise_timeout, operation="embed", max_retries=2, base_delay_seconds=0.1)
+    assert calls["n"] == 2
+    assert len(slept) == 1
+
+
+def test_missing_api_key_raises_llm_systemic_error() -> None:
+    settings = Settings(
+        _env_file=None,  # type: ignore[call-arg]
+        LLM_API_KEY=None,
+        OPENAI_API_KEY=None,
+        EMBEDDING_API_KEY=None,
+    )
+    with pytest.raises(LLMSystemicError):
+        call_llm_extractor(_sample_listing(), "sample text", settings)
+    with pytest.raises(LLMSystemicError):
+        embed_texts(["hello"], settings)
+
+
+def test_extract_report_signal_quarantines_invalid_llm_output_and_propagates_api_errors(
+    tmp_path: Path,
+) -> None:
+    content = (
+        "SK Hynix HBM3E shipments to Nvidia rose strongly in 4Q26 with strong gross margins "
+        "and expanded wafer capacity across advanced packaging lines."
+    )
+    q_dir = tmp_path / "quarantine"
+
+    pdf_bad_json = _make_pdf(tmp_path / "bad_json.pdf", [content])
+    downloaded_bad_json = DownloadedReport(
+        listing=_sample_listing("kr_company_bad_json"),
+        pdf_path=pdf_bad_json,
+        size_bytes=pdf_bad_json.stat().st_size,
+    )
+
+    def bad_json_extractor(
+        _listing: ReportListing, _text: str, _settings: Settings
+    ) -> ExtractedReportPayload:
+        json.loads("{not-valid")
+        raise AssertionError("unreachable")
+
+    signal, reason = extract_report_signal.fn(
+        downloaded=downloaded_bad_json,
+        quarantine_dir=q_dir,
+        extractor_fn=bad_json_extractor,
+    )
+    assert signal is None
+    assert reason is not None
+    assert reason.startswith("llm_invalid_output:")
+    assert (q_dir / "bad_json.pdf").exists()
+
+    pdf_validation = _make_pdf(tmp_path / "bad_schema.pdf", [content])
+    downloaded_val = DownloadedReport(
+        listing=_sample_listing("kr_company_bad_schema"),
+        pdf_path=pdf_validation,
+        size_bytes=pdf_validation.stat().st_size,
+    )
+
+    def bad_schema_extractor(
+        _listing: ReportListing, _text: str, _settings: Settings
+    ) -> ExtractedReportPayload:
+        return ExtractedReportPayload.model_validate({"broker": "TestBroker"})
+
+    signal, reason = extract_report_signal.fn(
+        downloaded=downloaded_val,
+        extractor_fn=bad_schema_extractor,
+    )
+    assert signal is None
+    assert reason is not None
+    assert reason.startswith("llm_invalid_output:")
+
+    def systemic_extractor(
+        _listing: ReportListing, _text: str, _settings: Settings
+    ) -> ExtractedReportPayload:
+        raise LLMSystemicError("401 unauthorized")
+
+    with pytest.raises(LLMSystemicError):
+        extract_report_signal.fn(
+            downloaded=downloaded_val,
+            extractor_fn=systemic_extractor,
+        )
+
+    def transient_extractor(
+        _listing: ReportListing, _text: str, _settings: Settings
+    ) -> ExtractedReportPayload:
+        raise LLMTransientError("429 exhausted")
+
+    with pytest.raises(LLMTransientError):
+        extract_report_signal.fn(
+            downloaded=downloaded_val,
+            extractor_fn=transient_extractor,
+        )
