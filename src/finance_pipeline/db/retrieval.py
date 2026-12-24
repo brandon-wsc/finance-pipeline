@@ -6,18 +6,23 @@ import re
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 from typing import Any, LiteralString, cast
+from zoneinfo import ZoneInfo
 
 from psycopg.rows import dict_row
 
 from finance_pipeline.config import Settings, get_settings
 from finance_pipeline.db.connection import get_connection
-from finance_pipeline.errors import LLMSystemicError
+from finance_pipeline.errors import LLMSystemicError, LLMTransientError
 from finance_pipeline.models import RetrievedChunk
 from finance_pipeline.tasks.embeddings import embed_texts, format_pgvector
 
 _TOKEN_RE = re.compile(r"[A-Za-z0-9]+")
 _DATE_ONLY_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+_DEFAULT_TOP_K = 8
+_DEFAULT_CANDIDATE_LIMIT = 40
 _EXCERPT_CHARS = 400
+# Naver report dates are KST; a date-only look-ahead cutoff must not spill into the next KST day.
+_SEOUL_TZ = ZoneInfo("Asia/Seoul")
 _STOPWORDS = frozenset(
     {
         "a",
@@ -184,8 +189,8 @@ def hybrid_search_chunks(
     *,
     us_ticker: str | None = None,
     as_of: datetime | None = None,
-    top_k: int = 8,
-    candidate_limit: int = 40,
+    top_k: int = _DEFAULT_TOP_K,
+    candidate_limit: int = _DEFAULT_CANDIDATE_LIMIT,
 ) -> list[RetrievedChunk]:
     """Run hybrid dense + lexical RRF search scoped by optional US ticker and as-of timestamp."""
     normalized_ticker = us_ticker.strip().upper() if us_ticker else None
@@ -217,26 +222,23 @@ def hybrid_search_chunks(
 
 
 def parse_as_of(value: str) -> datetime:
-    """Parse YYYY-MM-DD as end-of-day UTC, or an ISO datetime (naive treated as UTC)."""
+    """Parse YYYY-MM-DD as end-of-day KST, or an ISO datetime (naive treated as UTC)."""
     candidate = value.strip()
     if not candidate:
         raise ValueError("as-of value must not be empty")
+    invalid = f"Invalid as-of value {value!r}; expected YYYY-MM-DD or ISO datetime"
     if _DATE_ONLY_RE.fullmatch(candidate):
         try:
             day = datetime.strptime(candidate, "%Y-%m-%d")
         except ValueError as exc:
-            raise ValueError(
-                f"Invalid as-of date {value!r}; expected YYYY-MM-DD or ISO datetime"
-            ) from exc
+            raise ValueError(invalid) from exc
         return day.replace(
-            hour=23, minute=59, second=59, microsecond=999999, tzinfo=UTC
+            hour=23, minute=59, second=59, microsecond=999999, tzinfo=_SEOUL_TZ
         )
     try:
         parsed = datetime.fromisoformat(candidate)
     except ValueError as exc:
-        raise ValueError(
-            f"Invalid as-of value {value!r}; expected YYYY-MM-DD or ISO datetime"
-        ) from exc
+        raise ValueError(invalid) from exc
     if parsed.tzinfo is None:
         return parsed.replace(tzinfo=UTC)
     return parsed
@@ -249,7 +251,7 @@ def run_query(
     database_url: str | None = None,
     us_ticker: str | None = None,
     as_of: datetime | None = None,
-    top_k: int = 8,
+    top_k: int = _DEFAULT_TOP_K,
     embed_fn: Callable[[str], list[float]] | None = None,
 ) -> list[RetrievedChunk]:
     """Embed a free-text query and run hybrid dense + lexical retrieval."""
@@ -277,14 +279,15 @@ def run_query(
         us_ticker=us_ticker,
         as_of=as_of,
         top_k=top_k,
+        candidate_limit=max(_DEFAULT_CANDIDATE_LIMIT, top_k),
     )
 
 
-def _format_excerpt(content: str, max_chars: int = _EXCERPT_CHARS) -> str:
+def _format_excerpt(content: str) -> str:
     collapsed = " ".join(content.split())
-    if len(collapsed) <= max_chars:
+    if len(collapsed) <= _EXCERPT_CHARS:
         return collapsed
-    return collapsed[:max_chars].rstrip() + "..."
+    return collapsed[:_EXCERPT_CHARS].rstrip() + "..."
 
 
 def format_results(results: Sequence[RetrievedChunk]) -> str:
@@ -319,9 +322,17 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--as-of",
         default=None,
-        help="Only return signals published at or before this date (YYYY-MM-DD) or ISO datetime.",
+        help=(
+            "Look-ahead cutoff: only signals published at or before this ISO datetime "
+            "(a bare YYYY-MM-DD means end of that day KST)."
+        ),
     )
-    parser.add_argument("--top-k", type=int, default=8, help="Maximum number of chunks to return.")
+    parser.add_argument(
+        "--top-k",
+        type=int,
+        default=_DEFAULT_TOP_K,
+        help="Maximum number of chunks to return.",
+    )
     parser.add_argument("--json", action="store_true", help="Print results as JSON.")
     return parser
 
@@ -344,7 +355,7 @@ def main() -> None:
             as_of=as_of,
             top_k=args.top_k,
         )
-    except (ValueError, LLMSystemicError) as exc:
+    except (ValueError, LLMSystemicError, LLMTransientError) as exc:
         parser.error(str(exc))
 
     if args.json:

@@ -26,7 +26,7 @@ uv run pytest
 TEST_DATABASE_URL=postgresql://finance:finance@localhost:5433/finance_pipeline_test uv run pytest -m integration
 ```
 
-`uv run pytest` skips integration tests unless `TEST_DATABASE_URL` is set.
+`uv run pytest` skips integration tests unless `TEST_DATABASE_URL` is set. Integration tests truncate every pipeline table in the database named by `TEST_DATABASE_URL`, so point it at a dedicated database.
 
 ## Docs
 

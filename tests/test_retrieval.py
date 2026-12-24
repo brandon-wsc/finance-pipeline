@@ -51,7 +51,9 @@ def test_format_pgvector_literal() -> None:
 
 
 def test_parse_as_of_date_datetime_naive_and_invalid() -> None:
-    assert parse_as_of("2026-12-24") == datetime(2026, 12, 24, 23, 59, 59, 999999, tzinfo=UTC)
+    assert parse_as_of("2026-12-24") == datetime(
+        2026, 12, 24, 23, 59, 59, 999999, tzinfo=timezone(timedelta(hours=9))
+    )
 
     with_offset = parse_as_of("2026-12-24T09:30:00+09:00")
     assert with_offset == datetime(

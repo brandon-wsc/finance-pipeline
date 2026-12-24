@@ -19,6 +19,7 @@ from finance_pipeline.models import (
     SignalChunk,
     USLinkCandidate,
 )
+from finance_pipeline.tasks.naver_fetcher import build_doc_id
 from finance_pipeline.tasks.upsert_signals import (
     get_existing_doc_ids,
     record_quarantine,
@@ -36,13 +37,14 @@ def _unit_vector(index: int) -> list[float]:
 
 def _listing(
     *,
-    doc_id: str,
+    nid: str,
     krx_code: str | None,
     published_at: datetime,
 ) -> ReportListing:
+    doc_id = build_doc_id("company", nid)
     return ReportListing(
         report_type="company",
-        nid=doc_id,
+        nid=nid,
         doc_id=doc_id,
         krx_code=krx_code,
         subject_name="Fictional Co",
@@ -57,13 +59,13 @@ def _listing(
 def _seed_signal(
     db_url: str,
     *,
-    doc_id: str,
+    nid: str,
     us_ticker: str,
     published_at: datetime,
     chunks: Sequence[tuple[int, int, str, list[float]]],
 ) -> None:
     signal = ExtractedSignal(
-        listing=_listing(doc_id=doc_id, krx_code=None, published_at=published_at),
+        listing=_listing(nid=nid, krx_code=None, published_at=published_at),
         extracted=ExtractedReportPayload(
             broker="TestBroker",
             english_summary="Fictional summary.",
@@ -96,7 +98,7 @@ def _seed_retrieval_fixtures(db_url: str) -> tuple[list[float], list[float]]:
     e1 = _unit_vector(1)
     _seed_signal(
         db_url,
-        doc_id="kr_company_a",
+        nid="a",
         us_ticker="NVDA",
         published_at=datetime(2026, 12, 20, tzinfo=UTC),
         chunks=[
@@ -106,7 +108,7 @@ def _seed_retrieval_fixtures(db_url: str) -> tuple[list[float], list[float]]:
     )
     _seed_signal(
         db_url,
-        doc_id="kr_company_b",
+        nid="b",
         us_ticker="AMD",
         published_at=datetime(2026, 12, 23, tzinfo=UTC),
         chunks=[
@@ -134,7 +136,7 @@ def test_schema_and_seed_idempotent(clean_db: str) -> None:
 def test_upsert_idempotency_and_link_merge(clean_db: str) -> None:
     assert seed_kr_us_adr_map.fn(database_url=clean_db) == 8
     listing = _listing(
-        doc_id="kr_company_777",
+        nid="777",
         krx_code="105560",
         published_at=datetime(2026, 12, 24, tzinfo=UTC),
     )
@@ -250,6 +252,15 @@ def test_hybrid_retrieval_filters_and_ranking(clean_db: str) -> None:
     )
     assert {result.source_doc_id for result in as_of_results} == {"kr_company_a"}
 
+    boundary_results = run_query(
+        "HBM3E supply",
+        settings=settings,
+        database_url=clean_db,
+        as_of=datetime(2026, 12, 20, tzinfo=UTC),
+        embed_fn=embed_e0,
+    )
+    assert {result.source_doc_id for result in boundary_results} == {"kr_company_a"}
+
     lexical_results = run_query(
         "foundry",
         settings=settings,
@@ -286,7 +297,17 @@ def test_cli_end_to_end_against_postgres(
     monkeypatch.setattr(
         sys,
         "argv",
-        ["kr-query", "HBM3E supply", "--us-ticker", "NVDA", "--json", "--top-k", "1"],
+        [
+            "kr-query",
+            "HBM3E supply",
+            "--us-ticker",
+            "NVDA",
+            "--as-of",
+            "2026-12-20",
+            "--json",
+            "--top-k",
+            "1",
+        ],
     )
     monkeypatch.setattr(retrieval, "embed_texts", fake_embed_texts)
     monkeypatch.setenv("DATABASE_URL", clean_db)
