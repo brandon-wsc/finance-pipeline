@@ -25,6 +25,7 @@ dev = [
 [project.scripts]
 kr-research-flow = "finance_pipeline.flows.kr_research:main"
 kr-seed-adr = "finance_pipeline.db.seed:main"
+kr-query = "finance_pipeline.db.retrieval:main"
 
 [build-system]
 requires = ["hatchling"]
@@ -55,3 +56,6 @@ reportMissingTypeStubs = false
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-q"
+markers = [
+    "integration: requires a live Postgres+pgvector database at TEST_DATABASE_URL",
+]

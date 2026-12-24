@@ -1,17 +1,23 @@
 from __future__ import annotations
 
+import argparse
+import json
 import re
-from collections.abc import Sequence
-from datetime import datetime
+from collections.abc import Callable, Sequence
+from datetime import UTC, datetime
 from typing import Any, LiteralString, cast
 
 from psycopg.rows import dict_row
 
+from finance_pipeline.config import Settings, get_settings
 from finance_pipeline.db.connection import get_connection
+from finance_pipeline.errors import LLMSystemicError
 from finance_pipeline.models import RetrievedChunk
-from finance_pipeline.tasks.embeddings import format_pgvector
+from finance_pipeline.tasks.embeddings import embed_texts, format_pgvector
 
 _TOKEN_RE = re.compile(r"[A-Za-z0-9]+")
+_DATE_ONLY_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+_EXCERPT_CHARS = 400
 _STOPWORDS = frozenset(
     {
         "a",
@@ -208,3 +214,150 @@ def hybrid_search_chunks(
         rows = cur.fetchall()
 
     return [RetrievedChunk.model_validate(row) for row in rows]
+
+
+def parse_as_of(value: str) -> datetime:
+    """Parse YYYY-MM-DD as end-of-day UTC, or an ISO datetime (naive treated as UTC)."""
+    candidate = value.strip()
+    if not candidate:
+        raise ValueError("as-of value must not be empty")
+    if _DATE_ONLY_RE.fullmatch(candidate):
+        try:
+            day = datetime.strptime(candidate, "%Y-%m-%d")
+        except ValueError as exc:
+            raise ValueError(
+                f"Invalid as-of date {value!r}; expected YYYY-MM-DD or ISO datetime"
+            ) from exc
+        return day.replace(
+            hour=23, minute=59, second=59, microsecond=999999, tzinfo=UTC
+        )
+    try:
+        parsed = datetime.fromisoformat(candidate)
+    except ValueError as exc:
+        raise ValueError(
+            f"Invalid as-of value {value!r}; expected YYYY-MM-DD or ISO datetime"
+        ) from exc
+    if parsed.tzinfo is None:
+        return parsed.replace(tzinfo=UTC)
+    return parsed
+
+
+def run_query(
+    query_text: str,
+    *,
+    settings: Settings | None = None,
+    database_url: str | None = None,
+    us_ticker: str | None = None,
+    as_of: datetime | None = None,
+    top_k: int = 8,
+    embed_fn: Callable[[str], list[float]] | None = None,
+) -> list[RetrievedChunk]:
+    """Embed a free-text query and run hybrid dense + lexical retrieval."""
+    if not query_text.strip():
+        raise ValueError("query_text must not be empty")
+    if top_k < 1:
+        raise ValueError("top_k must be at least 1")
+
+    resolved_settings = settings or get_settings()
+    resolved_db_url = database_url or resolved_settings.database_url
+    query_embedding = (
+        embed_fn(query_text)
+        if embed_fn is not None
+        else embed_texts([query_text], resolved_settings)[0]
+    )
+    if len(query_embedding) != resolved_settings.embedding_dimensions:
+        raise ValueError(
+            f"Query embedding has {len(query_embedding)} dims, "
+            f"expected {resolved_settings.embedding_dimensions}"
+        )
+    return hybrid_search_chunks(
+        resolved_db_url,
+        query_text,
+        query_embedding,
+        us_ticker=us_ticker,
+        as_of=as_of,
+        top_k=top_k,
+    )
+
+
+def _format_excerpt(content: str, max_chars: int = _EXCERPT_CHARS) -> str:
+    collapsed = " ".join(content.split())
+    if len(collapsed) <= max_chars:
+        return collapsed
+    return collapsed[:max_chars].rstrip() + "..."
+
+
+def format_results(results: Sequence[RetrievedChunk]) -> str:
+    """Render retrieval hits as plain text: a header line plus an indented excerpt each."""
+    if not results:
+        return "(no results)"
+    blocks: list[str] = []
+    for rank, chunk in enumerate(results, start=1):
+        tickers = ",".join(chunk.us_tickers) if chunk.us_tickers else "-"
+        header = (
+            f"[{rank}] {chunk.published_at.date().isoformat()} | "
+            f"{chunk.source_name or '-'} | tickers={tickers} | doc={chunk.source_doc_id} | "
+            f"page={chunk.page_number} | chunk={chunk.chunk_index} | "
+            f"rrf={chunk.rrf_score:.4f} | dense={chunk.dense_similarity:.4f} | "
+            f"lexical={chunk.lexical_score:.4f}"
+        )
+        blocks.append(f"{header}\n    {_format_excerpt(chunk.content)}")
+    return "\n\n".join(blocks)
+
+
+def _build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="kr-query",
+        description="Hybrid dense + lexical search over stored Korean broker research chunks.",
+    )
+    parser.add_argument("query", help="Query text to search for.")
+    parser.add_argument(
+        "--us-ticker",
+        default=None,
+        help="Only return chunks linked to this US ticker.",
+    )
+    parser.add_argument(
+        "--as-of",
+        default=None,
+        help="Only return signals published at or before this date (YYYY-MM-DD) or ISO datetime.",
+    )
+    parser.add_argument("--top-k", type=int, default=8, help="Maximum number of chunks to return.")
+    parser.add_argument("--json", action="store_true", help="Print results as JSON.")
+    return parser
+
+
+def main() -> None:
+    parser = _build_parser()
+    args = parser.parse_args()
+
+    as_of: datetime | None = None
+    if args.as_of is not None:
+        try:
+            as_of = parse_as_of(args.as_of)
+        except ValueError as exc:
+            parser.error(str(exc))
+
+    try:
+        results = run_query(
+            args.query,
+            us_ticker=args.us_ticker,
+            as_of=as_of,
+            top_k=args.top_k,
+        )
+    except (ValueError, LLMSystemicError) as exc:
+        parser.error(str(exc))
+
+    if args.json:
+        print(
+            json.dumps(
+                [result.model_dump(mode="json") for result in results],
+                ensure_ascii=False,
+                indent=2,
+            )
+        )
+    else:
+        print(format_results(results))
+
+
+if __name__ == "__main__":
+    main()
