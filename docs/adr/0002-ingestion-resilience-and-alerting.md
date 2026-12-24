@@ -1,21 +1,20 @@
 # ADR-0002: Ingestion Resilience, Quarantine Semantics, and Prefect Cloud Alerting
 
 - **Status:** Accepted
-- **Date:** 2026-12-24
+- **Date:** 2026-12-25
 
 ## Context
 
-`kr_research_flow` runs daily on Prefect Cloud (`default-managed-pool`). Previously, transient HTTP errors (`502/504`, network timeouts) or single-report LLM output errors crashed the entire flow before `upsert_signals` ran, losing already-extracted signals. Conversely, tripping the Naver `403/429` circuit breaker or fetching zero listings exited `Completed`, silently hiding systemic outages. In addition, Prefect task retries multiplied inner HTTP backoff, and `signal_quarantine` rows were re-downloaded on every scheduled run.
+`tw_revenue_flow` runs daily on Prefect Cloud (`default-managed-pool`) against two independent official endpoints: TWSE OpenAPI (`t187ap05_L`) and TPEx OpenAPI (`mopsfin_t187ap05_O`). A single malformed company row must not abort ingestion of the other ~1,800 issuers, and an outage on one exchange must not prevent flushing the healthy exchange's snapshot. Conversely, an exchange outage or empty OpenAPI payload must fail the Prefect flow loudly so Prefect Cloud Email Automation fires.
 
 ## Decision
 
 1. **Three-way error classification at boundaries:**
-   - **Transient errors** (`502/503/504`, network timeouts, transient LLM `429`/5xx): bounded inner backoff, then skip the single report without quarantining so the next scheduled run retries it via idempotent `source_doc_id` lookup.
-   - **Permanent report errors (Quarantined Report):** missing PDF URL, non-`%PDF-` payload, unreadable/scanned PDF, or invalid LLM JSON/schema output. Record in `signal_quarantine`, continue the batch, and skip quarantined `source_doc_id`s on subsequent runs when `force_reprocess=False`. On a successful `--force-reprocess` upsert, delete the stale `signal_quarantine` row in the same Postgres transaction.
-   - **Systemic errors:** Naver circuit breaker (2 consecutive `403/429`), zero listings on any `report_type`, DB failures, LLM/embedding auth or billing errors (`401/402/403`), or 2 consecutive transient LLM/embedding failures.
-2. **Micro-batch upsert with `try/finally` flush and fail-loud alerting:**
-   - Buffer extracted signals and flush every `UPSERT_BATCH_SIZE` reports (default `5`) and always in `finally`.
-   - When one `report_type` fails listing fetch (or returns zero listings), still process and upsert healthy `report_type`s first.
-   - After flushing all succeeded signals, raise `SystemicIngestionError` so Prefect Cloud marks the run `Failed` and triggers Email Automation without embedding SMTP credentials in the repository.
+   - **Transient HTTP errors** (`429`, `5xx`, network timeouts): bounded exponential backoff inside `RevenuePipeline._fetch_market` (single retry layer; no Prefect `@task` retry multiplier).
+   - **Per-row parse errors (Quarantined Row):** invalid ROC date/period, missing company code/name, or non-finite numeric string. Isolate into `signal_quarantine` (retaining `raw_row` JSON under Taiwan Open Government Data License) and continue ingesting healthy rows in the same snapshot. On `--force-reprocess`, delete resolved quarantine rows in the same transaction.
+   - **Systemic errors:** exhausted HTTP retries, non-JSON or empty OpenAPI array, or database failure on either exchange.
+2. **Per-exchange isolation with flush-before-raise:**
+   - Fetch, parse, and atomically commit each exchange (`TWSE`, `TPEX`) independently inside its own PostgreSQL transaction guarded by a per-market `pg_advisory_xact_lock`.
+   - After attempting all exchanges and flushing every healthy exchange, raise `SystemicIngestionError` if any exchange failed so Prefect Cloud marks the run `Failed` and triggers Email Automation.
 3. **Single retry layer:**
-   - Remove Prefect `@task(retries=...)` from HTTP and LLM tasks so backoff is controlled in one place and never multiplies against Naver's WAF or retries `401` errors.
+   - Keep retries solely in `RevenuePipeline._fetch_market`; `tw_revenue_flow` is a thin `@flow` shell with zero retry wrappers.

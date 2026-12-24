@@ -2,17 +2,19 @@ from __future__ import annotations
 
 import os
 
+import psycopg
 import pytest
 
-from finance_pipeline.db.connection import ensure_schema, get_connection
+from finance_pipeline.store import SignalStore
 
 TRUNCATE_SQL = """
 TRUNCATE TABLE
-    signal_chunks,
     signal_us_links,
     cross_market_signals,
     signal_quarantine,
-    kr_us_adr_map
+    tw_monthly_revenue,
+    raw_revenue_snapshots,
+    tw_us_entity_links
 RESTART IDENTITY CASCADE;
 """
 
@@ -27,8 +29,9 @@ def db_url() -> str:
 
 @pytest.fixture
 def clean_db(db_url: str) -> str:
-    ensure_schema(db_url)
-    with get_connection(db_url) as conn, conn.cursor() as cur:
+    store = SignalStore(db_url)
+    store.ensure_schema()
+    with psycopg.connect(db_url, prepare_threshold=None) as conn, conn.cursor() as cur:
         cur.execute(TRUNCATE_SQL)
         conn.commit()
     return db_url
