@@ -14,7 +14,7 @@ jobs:
   conventions:
     name: Branch + PR title conventions
     runs-on: ubuntu-latest
-    if: github.event_name == 'pull_request'
+    if: github.event_name == 'pull_request' && github.event.pull_request.user.login != 'dependabot[bot]'
     steps:
       - name: Head branch is Conventional Branch
         env:
@@ -49,7 +49,7 @@ jobs:
     name: pr-gate payload matrix
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Run pr-gate payload matrix
         run: scripts/test-pr-gate.sh
 
@@ -57,8 +57,8 @@ jobs:
     name: Python lint, typecheck, and tests
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v6
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
       - name: Run Python quality gates
         run: |
           if [ ! -f pyproject.toml ]; then
@@ -74,9 +74,9 @@ jobs:
     name: gitleaks
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-      - uses: gitleaks/gitleaks-action@v2
+      - uses: gitleaks/gitleaks-action@v3
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

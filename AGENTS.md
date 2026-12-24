@@ -27,6 +27,7 @@ Prefect + PostgreSQL ingestion pipeline for Korean broker research reports (Nave
 - Integration branch: `main` (on-demand `release/vX.Y`; hotfixes cherry-picked back to `main`).
 - Squash merge PRs; ASCII-only Conventional Commit PR titles (`type(scope): summary`, <=72 chars).
 - Run `/bstack-open-pr` (includes `/bstack-code-review` diff-bound stamp). Never auto-merge.
+- Dependabot PRs (`dependabot[bot]`) are exempt from the branch/title conventions and the review-receipt gate; all other CI checks still gate manual squash merge.
 
 ## Quick commands
 
