@@ -22,6 +22,7 @@
 
 <!-- Real command / verify-<app> output proving the change works. -->
 <!-- Repos with pr-gate: paste the exact bstack-review-receipt line printed by .agents/hooks/pr-gate-stamp.sh. -->
+<!-- Dependabot PRs: omit the review receipt; the review-receipt job skips dependabot[bot]. -->
 
 ADR: <!-- link or N/A -->
 Breaking: <!-- yes/no -->
