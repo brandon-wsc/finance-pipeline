@@ -12,7 +12,7 @@ Prefect + PostgreSQL ingestion pipeline for Korean broker research reports (Nave
 |---------|-----------|-------|
 | Domain glossary | [`CONTEXT.md`](CONTEXT.md) | Terms only — no implementation |
 | Active decisions (ADR) | [`docs/adr/`](docs/adr/) | Active decisions only (git keeps history); ADR changes (create/rewrite/delete) require human approval |
-| Database schema | [`src/finance_pipeline/db/schema.sql`](src/finance_pipeline/db/schema.sql) | Postgres DDL for `kr_us_adr_map`, `cross_market_signals`, `signal_us_links` |
+| Database schema | [`src/finance_pipeline/db/schema.sql`](src/finance_pipeline/db/schema.sql) | Postgres + `pgvector` DDL for `kr_us_adr_map`, `cross_market_signals`, `signal_us_links`, `signal_chunks`, `signal_quarantine` |
 | Static ADR seed | [`data/seeds/kr_us_adr_map.json`](data/seeds/kr_us_adr_map.json) | 1:1 KRX-to-US ADR mappings |
 
 ## Hard boundaries

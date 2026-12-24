@@ -2,13 +2,18 @@ from __future__ import annotations
 
 from datetime import timedelta, timezone
 
+import httpx
 import pytest
 
 from finance_pipeline.tasks.naver_fetcher import (
+    NaverRateLimitError,
+    _fetch_page_listings,
     build_doc_id,
+    get_with_backoff,
     normalize_naver_date,
     parse_naver_api_items,
     parse_naver_list_html,
+    parse_retry_after,
 )
 
 SAMPLE_COMPANY_HTML = """
@@ -100,3 +105,80 @@ def test_parse_naver_api_items() -> None:
     assert listings[0].krx_code == "047050"
     assert listings[0].published_date == "2026-12-23"
     assert listings[0].pdf_url is None
+
+
+def test_parse_retry_after() -> None:
+    assert parse_retry_after("15") == 15.0
+    assert parse_retry_after("999") == 120.0
+    assert parse_retry_after("-5") is None
+    assert parse_retry_after("not-a-number") is None
+    assert parse_retry_after(None) is None
+
+
+def test_get_with_backoff_respects_retry_after_and_raises_rate_limit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    slept: list[float] = []
+    monkeypatch.setattr("finance_pipeline.tasks.naver_fetcher.time.sleep", slept.append)
+
+    attempts = {"count": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        attempts["count"] += 1
+        if attempts["count"] == 1:
+            return httpx.Response(429, headers={"Retry-After": "7"}, request=request)
+        return httpx.Response(200, text="ok", request=request)
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        resp = get_with_backoff(client, "https://stock.naver.com/test", max_attempts=3)
+        assert resp.status_code == 200
+        assert slept == [7.0]
+
+    slept.clear()
+
+    def always_403(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(403, request=request)
+
+    with (
+        httpx.Client(transport=httpx.MockTransport(always_403)) as client,
+        pytest.raises(NaverRateLimitError) as exc_info,
+    ):
+        get_with_backoff(
+            client,
+            "https://stock.naver.com/blocked",
+            max_attempts=2,
+            base_backoff_seconds=1.0,
+        )
+    assert exc_info.value.status_code == 403
+    assert len(slept) == 1
+
+
+def test_fetch_page_listings_prefers_v2_api_without_legacy_probe() -> None:
+    seen_urls: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen_urls.append(str(request.url))
+        return httpx.Response(
+            200,
+            json={
+                "items": [
+                    {
+                        "nid": "99001",
+                        "title": "HBM Update",
+                        "brokerName": "NH",
+                        "writeDate": "2026-12-24",
+                        "itemCode": "000660",
+                        "itemName": "SK하이닉스",
+                    }
+                ]
+            },
+            request=request,
+        )
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        listings = _fetch_page_listings(client, "company", page=1)
+
+    assert len(listings) == 1
+    assert listings[0].doc_id == "kr_company_99001"
+    assert len(seen_urls) == 1
+    assert "api/stockSecurity/researches/v2/company" in seen_urls[0]
