@@ -298,7 +298,7 @@ def format_results(results: Sequence[RetrievedChunk]) -> str:
     for rank, chunk in enumerate(results, start=1):
         tickers = ",".join(chunk.us_tickers) if chunk.us_tickers else "-"
         header = (
-            f"[{rank}] {chunk.published_at.date().isoformat()} | "
+            f"[{rank}] {chunk.published_at.astimezone(_SEOUL_TZ).date().isoformat()} | "
             f"{chunk.source_name or '-'} | tickers={tickers} | doc={chunk.source_doc_id} | "
             f"page={chunk.page_number} | chunk={chunk.chunk_index} | "
             f"rrf={chunk.rrf_score:.4f} | dense={chunk.dense_similarity:.4f} | "

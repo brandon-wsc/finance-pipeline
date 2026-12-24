@@ -77,7 +77,7 @@ def test_format_results_renders_fields_and_empty_case() -> None:
         title="HBM3E Update",
         broker="Mirae",
         source_url="https://example.test/report",
-        published_at=datetime(2026, 12, 24, 9, 0, tzinfo=UTC),
+        published_at=datetime(2026, 12, 23, 20, 0, tzinfo=UTC),
         as_of_period="2026Q4",
         page_number=3,
         chunk_index=1,
