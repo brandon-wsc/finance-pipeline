@@ -340,21 +340,20 @@ def upsert_signals(
                     )
                     summary.links_upserted += 1
 
-                if signal.chunks:
-                    cur.execute(DELETE_SIGNAL_CHUNKS_SQL, {"signal_id": signal_id})
-                    for chunk in signal.chunks:
-                        cur.execute(
-                            INSERT_SIGNAL_CHUNK_SQL,
-                            {
-                                "signal_id": signal_id,
-                                "page_number": chunk.page_number,
-                                "chunk_index": chunk.chunk_index,
-                                "has_table": chunk.has_table,
-                                "content": chunk.content,
-                                "embedding": format_pgvector(chunk.embedding),
-                            },
-                        )
-                        summary.chunks_upserted += 1
+                cur.execute(DELETE_SIGNAL_CHUNKS_SQL, {"signal_id": signal_id})
+                for chunk in signal.chunks:
+                    cur.execute(
+                        INSERT_SIGNAL_CHUNK_SQL,
+                        {
+                            "signal_id": signal_id,
+                            "page_number": chunk.page_number,
+                            "chunk_index": chunk.chunk_index,
+                            "has_table": chunk.has_table,
+                            "content": chunk.content,
+                            "embedding": format_pgvector(chunk.embedding),
+                        },
+                    )
+                    summary.chunks_upserted += 1
         conn.commit()
 
     return summary

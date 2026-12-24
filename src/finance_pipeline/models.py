@@ -14,12 +14,6 @@ MappingType = Literal[
     "supply_chain_prior",
     "sector_readthrough",
 ]
-LLMMappingType = Literal[
-    "explicit",
-    "codename_inferred",
-    "supply_chain_prior",
-    "sector_readthrough",
-]
 ImpactDirection = Literal["positive", "negative", "neutral", "mixed"]
 
 

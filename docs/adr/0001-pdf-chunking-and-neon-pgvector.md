@@ -27,7 +27,7 @@ At the same time, two constraints apply:
 
 ### 2. Derived English Analytical Chunks (`signal_chunks`)
 - Never store verbatim Korean broker text in `signal_chunks`.
-- After table-preserving chunking in memory, distill each chunk batch via LLM into a concise **derived English analytical passage** (preserving exact figures, units, forecast periods, and Markdown numeric tables with English labels), prefixed with a structured context header (`[YYYY-MM-DD | KR: <company> (<krx_code>) | Period: <as_of_period> | Page <n> | Linked US: <tickers>]`).
+- After table-preserving chunking in memory, distill each chunk batch via LLM into a concise **derived English analytical passage** (preserving exact figures, units, forecast periods, and Markdown numeric tables with English labels), prefixed with a structured context header (`[YYYY-MM-DD | KR: <company> (<krx_code>) | Broker: <broker> | Period: <as_of_period> | Page <n> | Linked US: <tickers>]`).
 - Embed derived English chunks with an OpenAI-compatible 1536-dimension embedding model (default `qwen/qwen3-embedding-8b` via OpenRouter).
 
 ### 3. Neon `pgvector` Hybrid RRF & DB Quarantine

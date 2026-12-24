@@ -95,6 +95,7 @@ def build_hybrid_retrieval_sql(
             FROM signal_chunks sc
             WHERE sc.content_tsv @@ to_tsquery('english', %(tsquery)s)
             {lexical_and}
+            ORDER BY ts_rank_cd(sc.content_tsv, to_tsquery('english', %(tsquery)s), 1 | 32) DESC, sc.id
             LIMIT %(candidate_limit)s
         ),
         """
