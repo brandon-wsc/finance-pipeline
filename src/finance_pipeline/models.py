@@ -48,6 +48,10 @@ class ReportListing(BaseModel):
     detail_url: str
     pdf_url: str | None = None
 
+    @property
+    def published_month(self) -> str:
+        return self.published_date[:7]
+
 
 class DownloadedReport(BaseModel):
     listing: ReportListing
@@ -81,14 +85,56 @@ class ExtractedReportPayload(BaseModel):
     us_links: list[USLinkCandidate] = Field(default_factory=list)
 
 
+class RawChunk(BaseModel):
+    page_number: int = Field(ge=1)
+    chunk_index: int = Field(ge=0)
+    has_table: bool = False
+    oversized_table: bool = False
+    heading_breadcrumb: str = ""
+    content: str
+
+
+class SignalChunk(BaseModel):
+    page_number: int = Field(ge=1)
+    chunk_index: int = Field(ge=0)
+    has_table: bool = False
+    content: str
+    embedding: list[float]
+
+
 class ExtractedSignal(BaseModel):
     listing: ReportListing
     extracted: ExtractedReportPayload
-    page_count_extracted: int
+    total_pages: int = 0
+    page_count_extracted: int = 0
+    chunks: list[SignalChunk] = Field(default_factory=list)
 
 
 class UpsertSummary(BaseModel):
     signals_upserted: int = 0
     links_upserted: int = 0
+    chunks_upserted: int = 0
+    skipped_existing_count: int = 0
+    skipped_download_count: int = 0
     quarantined_count: int = 0
     signal_ids: list[int] = Field(default_factory=list)
+
+
+class RetrievedChunk(BaseModel):
+    chunk_id: int
+    signal_id: int
+    source_doc_id: str
+    source_name: str | None
+    title: str
+    broker: str | None
+    source_url: str
+    published_at: datetime
+    as_of_period: str | None
+    page_number: int
+    chunk_index: int
+    has_table: bool
+    content: str
+    us_tickers: list[str] = Field(default_factory=list)
+    dense_similarity: float
+    lexical_score: float
+    rrf_score: float

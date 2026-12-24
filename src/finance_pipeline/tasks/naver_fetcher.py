@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import logging
+import random
 import re
 import time
 from datetime import datetime, timedelta, timezone
@@ -10,6 +12,7 @@ from urllib.parse import parse_qs, urljoin, urlparse
 import httpx
 from bs4 import BeautifulSoup
 from prefect import get_run_logger, task
+from prefect.exceptions import MissingContextError
 
 from finance_pipeline.config import get_settings
 from finance_pipeline.models import DownloadedReport, ReportListing, ReportType
@@ -26,6 +29,9 @@ NAVER_API_RESEARCH_URLS: dict[ReportType, str] = {
 }
 KST = timezone(timedelta(hours=9))
 PDF_MAGIC = b"%PDF-"
+RATE_LIMIT_STATUS_CODES = frozenset({403, 429})
+RETRYABLE_STATUS_CODES = frozenset({403, 429, 503})
+MAX_RETRY_AFTER_SECONDS = 120.0
 DEFAULT_HEADERS = {
     "User-Agent": (
         "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
@@ -33,6 +39,88 @@ DEFAULT_HEADERS = {
     ),
     "Referer": f"{NAVER_BASE_URL}/",
 }
+
+
+class NaverRateLimitError(RuntimeError):
+    """Raised when Naver returns persistent HTTP 403/429 after backoff retries."""
+
+    def __init__(self, status_code: int, url: str) -> None:
+        self.status_code = status_code
+        self.url = url
+        super().__init__(f"Naver rate-limited/blocked request (HTTP {status_code}) for {url}")
+
+
+def _get_logger() -> logging.Logger | logging.LoggerAdapter[logging.Logger]:
+    try:
+        return get_run_logger()
+    except MissingContextError:
+        return logging.getLogger(__name__)
+
+
+def polite_sleep(delay_seconds: float) -> float:
+    """Sleep for `delay_seconds` with +/- jitter to avoid robotic fixed-interval bursts."""
+    if delay_seconds <= 0:
+        return 0.0
+    actual = delay_seconds * random.uniform(0.75, 1.5)
+    time.sleep(actual)
+    return actual
+
+
+def parse_retry_after(header_value: str | None) -> float | None:
+    """Parse numeric Retry-After header seconds, capped to avoid runaway waits."""
+    if not header_value:
+        return None
+    try:
+        seconds = float(header_value.strip())
+    except ValueError:
+        return None
+    if seconds < 0:
+        return None
+    return min(seconds, MAX_RETRY_AFTER_SECONDS)
+
+
+def get_with_backoff(
+    client: httpx.Client,
+    url: str,
+    *,
+    params: dict[str, Any] | None = None,
+    headers: dict[str, str] | None = None,
+    max_attempts: int = 3,
+    base_backoff_seconds: float = 5.0,
+) -> httpx.Response:
+    """GET with Retry-After and exponential backoff on 403/429/503."""
+    logger = _get_logger()
+    last_response: httpx.Response | None = None
+
+    for attempt in range(max_attempts):
+        response = client.get(url, params=params, headers=headers)
+        if response.status_code not in RETRYABLE_STATUS_CODES:
+            response.raise_for_status()
+            return response
+
+        last_response = response
+        if attempt + 1 < max_attempts:
+            retry_after = parse_retry_after(response.headers.get("Retry-After"))
+            wait_seconds = (
+                retry_after
+                if retry_after is not None
+                else base_backoff_seconds * (3**attempt) * random.uniform(0.85, 1.25)
+            )
+            logger.warning(
+                "HTTP %d from %s (attempt %d/%d); backing off %.1fs",
+                response.status_code,
+                url,
+                attempt + 1,
+                max_attempts,
+                wait_seconds,
+            )
+            time.sleep(wait_seconds)
+
+    assert last_response is not None
+    if last_response.status_code in RATE_LIMIT_STATUS_CODES:
+        raise NaverRateLimitError(last_response.status_code, str(last_response.url))
+    last_response.raise_for_status()
+    return last_response
 
 
 def build_doc_id(report_type: ReportType, nid: str) -> str:
@@ -177,21 +265,53 @@ def parse_naver_api_items(
     return listings
 
 
-def _resolve_pdf_url(client: httpx.Client, listing: ReportListing) -> str | None:
+def _resolve_pdf_url(client: httpx.Client, listing: ReportListing) -> tuple[str | None, bool]:
+    """Return `(pdf_url, did_fetch_detail_api)`."""
     if listing.pdf_url:
-        return listing.pdf_url
+        return listing.pdf_url, False
     detail_api = f"{NAVER_API_RESEARCH_URLS[listing.report_type]}/{listing.nid}"
-    response = client.get(
+    response = get_with_backoff(
+        client,
         detail_api,
         headers={**DEFAULT_HEADERS, "Referer": f"{NAVER_STOCK_BASE_URL}/"},
     )
-    response.raise_for_status()
     data = response.json()
     attach_url = str(data.get("attachUrl") or "").strip()
-    return attach_url or None
+    return (attach_url or None), True
 
 
-@task(name="fetch-naver-listings", retries=3, retry_delay_seconds=5)
+def _fetch_page_listings(
+    client: httpx.Client,
+    report_type: ReportType,
+    page: int,
+) -> list[ReportListing]:
+    """Query stock.naver.com v2 JSON API first (avoids 302 probes), falling back to legacy HTML."""
+    api_url = NAVER_API_RESEARCH_URLS[report_type]
+    try:
+        api_resp = get_with_backoff(
+            client,
+            api_url,
+            params={"page": page, "size": 20},
+            headers={**DEFAULT_HEADERS, "Referer": f"{NAVER_STOCK_BASE_URL}/"},
+        )
+        payload = api_resp.json()
+        items = payload.get("items") if isinstance(payload, dict) else []
+        if isinstance(items, list):
+            parsed = parse_naver_api_items(items, report_type=report_type)
+            if parsed:
+                return parsed
+    except NaverRateLimitError:
+        raise
+    except Exception:
+        pass
+
+    legacy_url = NAVER_RESEARCH_URLS[report_type]
+    response = get_with_backoff(client, legacy_url, params={"page": page})
+    html = response.content.decode("cp949", errors="replace")
+    return parse_naver_list_html(html, report_type=report_type)
+
+
+@task(name="fetch-naver-listings", retries=2, retry_delay_seconds=10)
 def fetch_naver_listings(
     report_type: ReportType,
     pages: int = 1,
@@ -199,52 +319,31 @@ def fetch_naver_listings(
 ) -> list[ReportListing]:
     settings = get_settings()
     delay = settings.naver_request_delay_seconds if delay_seconds is None else delay_seconds
-    legacy_url = NAVER_RESEARCH_URLS[report_type]
-    api_url = NAVER_API_RESEARCH_URLS[report_type]
     results: list[ReportListing] = []
     seen_doc_ids: set[str] = set()
 
     with httpx.Client(headers=DEFAULT_HEADERS, timeout=20.0, follow_redirects=True) as client:
         for page in range(1, pages + 1):
-            response = client.get(legacy_url, params={"page": page})
-            response.raise_for_status()
-
-            page_listings: list[ReportListing] = []
-            if "stock.naver.com" not in str(response.url):
-                html = response.content.decode("cp949", errors="replace")
-                page_listings = parse_naver_list_html(html, report_type=report_type)
-
-            if not page_listings:
-                api_resp = client.get(
-                    api_url,
-                    params={"page": page, "size": 20},
-                    headers={**DEFAULT_HEADERS, "Referer": f"{NAVER_STOCK_BASE_URL}/"},
-                )
-                api_resp.raise_for_status()
-                payload = api_resp.json()
-                items = payload.get("items") if isinstance(payload, dict) else []
-                if isinstance(items, list):
-                    page_listings = parse_naver_api_items(items, report_type=report_type)
-
+            page_listings = _fetch_page_listings(client, report_type, page)
             for item in page_listings:
                 if item.doc_id not in seen_doc_ids:
                     seen_doc_ids.add(item.doc_id)
                     results.append(item)
-            if page < pages and delay > 0:
-                time.sleep(delay)
+            if page < pages:
+                polite_sleep(delay)
 
     return results
 
 
-@task(name="download-report-pdf", retries=3, retry_delay_seconds=5)
+@task(name="download-report-pdf")
 def download_report_pdf(
     listing: ReportListing,
     raw_dir: Path | None = None,
     delay_seconds: float | None = None,
 ) -> DownloadedReport | None:
-    logger = get_run_logger()
+    logger = _get_logger()
     settings = get_settings()
-    target_dir = raw_dir or settings.raw_pdf_dir
+    target_dir = raw_dir or settings.raw_pdf_dir or Path("data/raw")
     target_dir.mkdir(parents=True, exist_ok=True)
     delay = settings.naver_request_delay_seconds if delay_seconds is None else delay_seconds
 
@@ -258,17 +357,17 @@ def download_report_pdf(
                 size_bytes=pdf_path.stat().st_size,
             )
 
-    if delay > 0:
-        time.sleep(delay)
+    polite_sleep(delay)
 
     with httpx.Client(headers=DEFAULT_HEADERS, timeout=30.0, follow_redirects=True) as client:
-        pdf_url = _resolve_pdf_url(client, listing)
+        pdf_url, fetched_detail = _resolve_pdf_url(client, listing)
         if not pdf_url:
             logger.warning("Skipping %s: no PDF attachment URL found", listing.doc_id)
             return None
+        if fetched_detail:
+            polite_sleep(delay)
         resolved_listing = listing.model_copy(update={"pdf_url": pdf_url})
-        response = client.get(pdf_url)
-        response.raise_for_status()
+        response = get_with_backoff(client, pdf_url)
         content = response.content
 
     if not content.startswith(PDF_MAGIC):

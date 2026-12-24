@@ -33,7 +33,7 @@ def seed_kr_us_adr_map(
 ) -> int:
     settings = get_settings()
     resolved_db_url = database_url or settings.database_url
-    resolved_seed_path = seed_path or settings.adr_seed_path
+    resolved_seed_path = seed_path or settings.resolved_adr_seed_path()
 
     ensure_schema(resolved_db_url)
     rows = load_adr_seed_file(resolved_seed_path)

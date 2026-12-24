@@ -18,11 +18,17 @@ def test_adr_seed_file_valid_and_unique() -> None:
 
 def test_schema_sql_contains_required_tables_and_constraints() -> None:
     ddl = SCHEMA_PATH.read_text(encoding="utf-8")
+    assert "CREATE EXTENSION IF NOT EXISTS vector" in ddl
     assert "CREATE TABLE IF NOT EXISTS kr_us_adr_map" in ddl
     assert "CREATE TABLE IF NOT EXISTS cross_market_signals" in ddl
     assert "CREATE TABLE IF NOT EXISTS signal_us_links" in ddl
+    assert "CREATE TABLE IF NOT EXISTS signal_chunks" in ddl
+    assert "CREATE TABLE IF NOT EXISTS signal_quarantine" in ddl
     assert "UNIQUE (source_market, source_doc_id)" in ddl
     assert "UNIQUE (signal_id, us_ticker)" in ddl
+    assert "UNIQUE (signal_id, chunk_index)" in ddl
+    assert "halfvec(1536)" in ddl
+    assert "content_tsv" in ddl
     assert "ON DELETE CASCADE" in ddl
     assert "(source_market, published_at DESC)" in ddl
     assert "(source_market, source_ticker)" in ddl

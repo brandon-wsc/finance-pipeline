@@ -1,4 +1,6 @@
--- PostgreSQL schema for finance-pipeline (KR Broker Research -> US Mapping MVP)
+-- PostgreSQL + pgvector schema for finance-pipeline (KR Broker Research -> US Mapping MVP)
+
+CREATE EXTENSION IF NOT EXISTS vector;
 
 CREATE TABLE IF NOT EXISTS kr_us_adr_map (
     krx_code TEXT PRIMARY KEY,
@@ -62,3 +64,36 @@ CREATE TABLE IF NOT EXISTS signal_us_links (
 
 CREATE INDEX IF NOT EXISTS idx_signal_us_links_us_ticker
     ON signal_us_links (us_ticker);
+
+CREATE TABLE IF NOT EXISTS signal_chunks (
+    id BIGSERIAL PRIMARY KEY,
+    signal_id BIGINT NOT NULL REFERENCES cross_market_signals(id) ON DELETE CASCADE,
+    page_number INTEGER NOT NULL CHECK (page_number >= 1),
+    chunk_index INTEGER NOT NULL CHECK (chunk_index >= 0),
+    has_table BOOLEAN NOT NULL DEFAULT FALSE,
+    content TEXT NOT NULL CHECK (length(content) > 0),
+    embedding vector(1536) NOT NULL,
+    content_tsv tsvector GENERATED ALWAYS AS (to_tsvector('english', content)) STORED,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    CONSTRAINT uq_signal_chunks_signal_order UNIQUE (signal_id, chunk_index)
+);
+
+CREATE INDEX IF NOT EXISTS idx_signal_chunks_embedding_hnsw
+    ON signal_chunks USING hnsw ((embedding::halfvec(1536)) halfvec_cosine_ops)
+    WITH (m = 16, ef_construction = 64);
+
+CREATE INDEX IF NOT EXISTS idx_signal_chunks_tsv_gin
+    ON signal_chunks USING gin (content_tsv);
+
+CREATE INDEX IF NOT EXISTS idx_signal_chunks_signal_page
+    ON signal_chunks (signal_id, page_number);
+
+CREATE TABLE IF NOT EXISTS signal_quarantine (
+    id BIGSERIAL PRIMARY KEY,
+    source_market TEXT NOT NULL,
+    source_doc_id TEXT NOT NULL,
+    source_url TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    quarantined_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    CONSTRAINT uq_signal_quarantine_market_doc UNIQUE (source_market, source_doc_id)
+);

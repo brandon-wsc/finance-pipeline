@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
 from typing import Any
 
 from prefect import task
@@ -13,11 +14,41 @@ from finance_pipeline.models import (
     AdrMapRow,
     ExtractedSignal,
     ImpactDirection,
+    ReportListing,
     UpsertSummary,
     USLinkCandidate,
 )
+from finance_pipeline.tasks.embeddings import format_pgvector
 
 TICKER_RE = re.compile(r"^[A-Z]{1,5}(?:\.[A-Z])?$")
+
+SELECT_EXISTING_DOCS_SQL = """
+SELECT source_doc_id
+FROM cross_market_signals
+WHERE source_market = %(source_market)s
+  AND source_doc_id = ANY(%(doc_ids)s);
+"""
+
+UPSERT_QUARANTINE_SQL = """
+INSERT INTO signal_quarantine (
+    source_market,
+    source_doc_id,
+    source_url,
+    reason,
+    quarantined_at
+)
+VALUES (
+    %(source_market)s,
+    %(source_doc_id)s,
+    %(source_url)s,
+    %(reason)s,
+    NOW()
+)
+ON CONFLICT (source_market, source_doc_id) DO UPDATE SET
+    source_url = EXCLUDED.source_url,
+    reason = EXCLUDED.reason,
+    quarantined_at = NOW();
+"""
 
 SELECT_ADR_SQL = """
 SELECT krx_code, kr_name, us_ticker, exchange, adr_ratio
@@ -106,6 +137,65 @@ ON CONFLICT (signal_id, us_ticker) DO UPDATE SET
     updated_at = NOW();
 """
 
+DELETE_SIGNAL_CHUNKS_SQL = """
+DELETE FROM signal_chunks WHERE signal_id = %(signal_id)s;
+"""
+
+INSERT_SIGNAL_CHUNK_SQL = """
+INSERT INTO signal_chunks (
+    signal_id,
+    page_number,
+    chunk_index,
+    has_table,
+    content,
+    embedding
+)
+VALUES (
+    %(signal_id)s,
+    %(page_number)s,
+    %(chunk_index)s,
+    %(has_table)s,
+    %(content)s,
+    %(embedding)s::vector
+);
+"""
+
+
+def get_existing_doc_ids(
+    database_url: str,
+    doc_ids: Sequence[str],
+    source_market: str = "KR",
+) -> set[str]:
+    """Return the subset of `doc_ids` already present in `cross_market_signals`."""
+    if not doc_ids:
+        return set()
+    with get_connection(database_url) as conn, conn.cursor() as cur:
+        cur.execute(
+            SELECT_EXISTING_DOCS_SQL,
+            {"source_market": source_market, "doc_ids": list(doc_ids)},
+        )
+        return {str(row[0]) for row in cur.fetchall()}
+
+
+def record_quarantine(
+    database_url: str,
+    listing: ReportListing,
+    reason: str,
+    source_market: str = "KR",
+) -> None:
+    """Persist quarantine metadata (no raw PDF) so failures are visible on Prefect Cloud."""
+    with get_connection(database_url) as conn, conn.cursor() as cur:
+        cur.execute(
+            UPSERT_QUARANTINE_SQL,
+            {
+                "source_market": source_market,
+                "source_doc_id": listing.doc_id,
+                "source_url": listing.detail_url,
+                "reason": reason,
+            },
+        )
+        conn.commit()
+
 
 def _infer_adr_direction(rating: str | None) -> ImpactDirection:
     if not rating:
@@ -146,7 +236,6 @@ def merge_us_links(
             continue
         if ticker in merged:
             existing = merged[ticker]
-            # Preserve adr_1to1 priority, but enrich direction/quote if LLM provided stronger signal
             if existing.mapping_type == "adr_1to1":
                 merged[ticker] = existing.model_copy(
                     update={
@@ -175,7 +264,9 @@ def _build_signal_payload(signal: ExtractedSignal) -> dict[str, Any]:
         "risks": signal.extracted.risks,
         "published_date": signal.listing.published_date,
         "detail_url": signal.listing.detail_url,
+        "total_pages": signal.total_pages,
         "page_count_extracted": signal.page_count_extracted,
+        "chunk_count": len(signal.chunks),
     }
 
 
@@ -213,7 +304,7 @@ def upsert_signals(
                         "source_url": signal.listing.detail_url,
                         "published_at": signal.listing.published_at,
                         "as_of_period": (
-                            signal.extracted.as_of_period or signal.listing.published_date[:7]
+                            signal.extracted.as_of_period or signal.listing.published_month
                         ),
                         "english_summary": signal.extracted.english_summary,
                         "tags": signal.extracted.tags,
@@ -248,6 +339,21 @@ def upsert_signals(
                         },
                     )
                     summary.links_upserted += 1
+
+                cur.execute(DELETE_SIGNAL_CHUNKS_SQL, {"signal_id": signal_id})
+                for chunk in signal.chunks:
+                    cur.execute(
+                        INSERT_SIGNAL_CHUNK_SQL,
+                        {
+                            "signal_id": signal_id,
+                            "page_number": chunk.page_number,
+                            "chunk_index": chunk.chunk_index,
+                            "has_table": chunk.has_table,
+                            "content": chunk.content,
+                            "embedding": format_pgvector(chunk.embedding),
+                        },
+                    )
+                    summary.chunks_upserted += 1
         conn.commit()
 
     return summary
