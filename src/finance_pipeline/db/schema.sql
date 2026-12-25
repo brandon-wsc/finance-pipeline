@@ -310,3 +310,133 @@ SELECT DISTINCT ON (h.company_code, h.period_month)
 FROM v_tw_revenue_history h
 WHERE h.is_current
 ORDER BY h.company_code, h.period_month, (h.market = 'TWSE') DESC, h.observed_at DESC;
+
+
+-- =============================================================================
+-- 7. Dynamic US Tracked Universe View (Derived from tw_us_entity_links)
+-- =============================================================================
+-- Single source of truth for active US tickers. Classifies tickers with an
+-- active adr_1to1 link as 'tw_adr' and all others as 'us_supply_chain'.
+
+CREATE OR REPLACE VIEW v_us_tracked_universe AS
+SELECT
+    l.us_ticker,
+    CASE
+        WHEN bool_or(l.link_kind = 'adr_1to1') THEN 'tw_adr'
+        ELSE 'us_supply_chain'
+    END AS universe_group,
+    MAX(l.tw_code) FILTER (WHERE l.link_kind = 'adr_1to1') AS adr_tw_code,
+    MAX(l.tw_name) FILTER (WHERE l.link_kind = 'adr_1to1') AS adr_tw_name,
+    MAX(l.adr_exchange) FILTER (WHERE l.link_kind = 'adr_1to1') AS adr_exchange,
+    MAX(l.adr_ratio) FILTER (WHERE l.link_kind = 'adr_1to1') AS adr_ratio,
+    ARRAY_AGG(DISTINCT l.tw_code ORDER BY l.tw_code) AS linked_tw_codes,
+    COUNT(DISTINCT l.tw_code)::integer AS linked_tw_count
+FROM tw_us_entity_links l
+WHERE l.active
+GROUP BY l.us_ticker;
+
+
+-- =============================================================================
+-- 8. US Daily EOD OHLCV Bars (Alpaca Market Data API, IEX feed, USD)
+-- =============================================================================
+-- Upserts on (us_ticker, trade_date) gated by content_sha256 so unchanged bars
+-- no-op while split-adjusted revisions update cleanly. PiT queries filter by
+-- `trade_date <= effective_us_trade_date(as_of)` (16:00 America/New_York cutoff).
+
+CREATE TABLE IF NOT EXISTS us_daily_bars (
+    us_ticker TEXT NOT NULL CHECK (us_ticker ~ '^[A-Z0-9.\-]{1,10}$'),
+    trade_date DATE NOT NULL,
+    open_usd NUMERIC(14, 4) NOT NULL CHECK (open_usd > 0),
+    high_usd NUMERIC(14, 4) NOT NULL CHECK (
+        high_usd >= open_usd AND high_usd >= close_usd AND high_usd >= low_usd
+    ),
+    low_usd NUMERIC(14, 4) NOT NULL CHECK (
+        low_usd > 0 AND low_usd <= open_usd AND low_usd <= close_usd
+    ),
+    close_usd NUMERIC(14, 4) NOT NULL CHECK (close_usd > 0),
+    volume BIGINT NOT NULL CHECK (volume >= 0),
+    vwap_usd NUMERIC(14, 4) CHECK (vwap_usd IS NULL OR vwap_usd > 0),
+    trade_count INTEGER CHECK (trade_count IS NULL OR trade_count >= 0),
+    currency TEXT NOT NULL DEFAULT 'USD' CHECK (currency = 'USD'),
+    feed TEXT NOT NULL DEFAULT 'iex' CHECK (feed IN ('iex', 'sip')),
+    adjustment TEXT NOT NULL DEFAULT 'split' CHECK (
+        adjustment IN ('raw', 'split', 'dividend', 'all')
+    ),
+    source TEXT NOT NULL DEFAULT 'alpaca' CHECK (source = 'alpaca'),
+    observed_at TIMESTAMPTZ NOT NULL,
+    content_sha256 TEXT NOT NULL CHECK (content_sha256 ~ '^[0-9a-f]{64}$'),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (us_ticker, trade_date)
+);
+
+CREATE INDEX IF NOT EXISTS idx_us_daily_bars_ticker_date_desc
+    ON us_daily_bars (us_ticker, trade_date DESC);
+
+
+-- =============================================================================
+-- 9. US Valuation & Fundamentals Snapshots (Finnhub /stock/metric?metric=all)
+-- =============================================================================
+-- Append-only PiT snapshots deduplicated by (us_ticker, content_sha256).
+-- Unchanged daily polls only bump `last_seen_at` (zero row bloat).
+
+CREATE TABLE IF NOT EXISTS us_fundamentals_snapshots (
+    id BIGSERIAL PRIMARY KEY,
+    us_ticker TEXT NOT NULL CHECK (us_ticker ~ '^[A-Z0-9.\-]{1,10}$'),
+    source TEXT NOT NULL DEFAULT 'finnhub' CHECK (source = 'finnhub'),
+    currency TEXT NOT NULL DEFAULT 'USD' CHECK (currency = 'USD'),
+    observed_at TIMESTAMPTZ NOT NULL,
+    last_seen_at TIMESTAMPTZ NOT NULL,
+    -- Finnhub marketCapitalization is reported in millions of USD.
+    market_cap_usd_m NUMERIC(18, 4) CHECK (market_cap_usd_m IS NULL OR market_cap_usd_m >= 0),
+    pe_ttm NUMERIC(14, 4),
+    eps_ttm_usd NUMERIC(14, 4),
+    week52_high_usd NUMERIC(14, 4) CHECK (week52_high_usd IS NULL OR week52_high_usd > 0),
+    week52_low_usd NUMERIC(14, 4) CHECK (week52_low_usd IS NULL OR week52_low_usd > 0),
+    week52_high_date DATE,
+    week52_low_date DATE,
+    revenue_growth_ttm_yoy_pct NUMERIC(14, 4),
+    gross_margin_ttm_pct NUMERIC(14, 4),
+    operating_margin_ttm_pct NUMERIC(14, 4),
+    roe_ttm_pct NUMERIC(14, 4),
+    beta NUMERIC(10, 4),
+    dividend_yield_annual_pct NUMERIC(10, 4),
+    content_sha256 TEXT NOT NULL CHECK (content_sha256 ~ '^[0-9a-f]{64}$'),
+    raw_metrics JSONB NOT NULL DEFAULT '{}'::jsonb,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    CONSTRAINT uq_us_fundamentals_ticker_sha UNIQUE (us_ticker, content_sha256),
+    CONSTRAINT chk_us_fundamentals_last_seen CHECK (last_seen_at >= observed_at)
+);
+
+CREATE INDEX IF NOT EXISTS idx_us_fundamentals_ticker_observed
+    ON us_fundamentals_snapshots (us_ticker, observed_at DESC);
+
+
+-- =============================================================================
+-- 10. US SEC Filing Metadata (Finnhub /stock/filings)
+-- =============================================================================
+-- Natural composite PK (us_ticker, access_number). Supports domestic forms
+-- (10-K, 10-Q, 8-K) and Foreign Private Issuer ADR forms (20-F, 6-K).
+-- PiT queries filter on `accepted_at <= as_of` (UTC normalized from US Eastern).
+
+CREATE TABLE IF NOT EXISTS us_sec_filings (
+    us_ticker TEXT NOT NULL CHECK (us_ticker ~ '^[A-Z0-9.\-]{1,10}$'),
+    access_number TEXT NOT NULL CHECK (length(access_number) > 0),
+    cik TEXT NOT NULL DEFAULT '',
+    form TEXT NOT NULL CHECK (length(form) > 0),
+    filed_date DATE NOT NULL,
+    accepted_at TIMESTAMPTZ NOT NULL,
+    report_url TEXT NOT NULL DEFAULT '',
+    filing_url TEXT NOT NULL DEFAULT '',
+    source TEXT NOT NULL DEFAULT 'finnhub' CHECK (source = 'finnhub'),
+    observed_at TIMESTAMPTZ NOT NULL,
+    last_seen_at TIMESTAMPTZ NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (us_ticker, access_number),
+    CONSTRAINT chk_us_filings_last_seen CHECK (last_seen_at >= observed_at)
+);
+
+CREATE INDEX IF NOT EXISTS idx_us_sec_filings_ticker_accepted
+    ON us_sec_filings (us_ticker, accepted_at DESC);
+
+CREATE INDEX IF NOT EXISTS idx_us_sec_filings_ticker_form_accepted
+    ON us_sec_filings (us_ticker, form, accepted_at DESC);

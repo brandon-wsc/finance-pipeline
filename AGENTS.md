@@ -4,7 +4,7 @@ Short map for coding agents. Prefer these sources over inventing parallel docs o
 
 ## What this is
 
-Prefect + PostgreSQL Point-in-Time ingestion pipeline for Taiwan monthly operating revenue from official **TWSE OpenAPI** (`t187ap05_L`) and **TPEx OpenAPI** (`mopsfin_t187ap05_O`), archiving immutable snapshots, versioning canonical revisions via SCD Type 2 `TSTZRANGE`, applying Jan–Feb Lunar New Year denoising, and mapping TW issuers to US tickers (`tw_us_entity_links` → `cross_market_signals` + `signal_us_links`).
+Prefect + PostgreSQL Point-in-Time ingestion pipeline for Taiwan monthly operating revenue from official **TWSE OpenAPI** (`t187ap05_L`) and **TPEx OpenAPI** (`mopsfin_t187ap05_O`) plus daily US market data (**Alpaca Market Data API** EOD bars and **Finnhub API** USD/ADR-normalized fundamentals & SEC filings) for the dynamically tracked `tw_us_entity_links` universe.
 
 ## Single sources of truth
 
@@ -12,12 +12,12 @@ Prefect + PostgreSQL Point-in-Time ingestion pipeline for Taiwan monthly operati
 |---------|-----------|-------|
 | Domain glossary | [`CONTEXT.md`](CONTEXT.md) | Terms only — no implementation |
 | Active decisions (ADR) | [`docs/adr/`](docs/adr/) | Active decisions only (git keeps history); ADR changes (create/rewrite/delete) require human approval |
-| Database schema | [`src/finance_pipeline/db/schema.sql`](src/finance_pipeline/db/schema.sql) | Pure relational Postgres + `btree_gist` DDL (no `pgvector`) for `raw_revenue_snapshots`, `tw_monthly_revenue`, `tw_us_entity_links`, `cross_market_signals`, `signal_us_links`, `signal_quarantine`, and PiT views |
+| Database schema | [`src/finance_pipeline/db/schema.sql`](src/finance_pipeline/db/schema.sql) | Pure relational Postgres + `btree_gist` DDL (no `pgvector`) for TW tables (`raw_revenue_snapshots`, `tw_monthly_revenue`, `tw_us_entity_links`, `cross_market_signals`, `signal_us_links`, `signal_quarantine`), US tables (`us_daily_bars`, `us_fundamentals_snapshots`, `us_sec_filings`), and PiT/universe views (`v_tw_revenue_history`, `v_tw_revenue_current`, `v_us_tracked_universe`) |
 | TW-US entity links seed | [`data/seeds/tw_us_entity_links.json`](data/seeds/tw_us_entity_links.json) | Unified 1:1 TW-to-US ADRs and N:M supply-chain/peer mappings |
 
 ## Hard boundaries
 
-1. **Official open data only** — Ingest only compliant TWSE/TPEx OpenAPI data (Taiwan Open Government Data License); never scrape copyrighted broker PDFs or commit raw broker research.
+1. **Compliant open & authorized API data only** — Ingest only compliant TWSE/TPEx OpenAPI data (Taiwan Open Government Data License) and authorized US market APIs (Alpaca Market Data, Finnhub) for active `tw_us_entity_links` tickers; never scrape copyrighted broker PDFs or commit raw broker research.
 2. **Look-ahead safety & Point-in-Time versioning** — Separate `observed_at`/`published_at` (`TIMESTAMPTZ`) from `as_of_period` (`YYYY-MM`); enforce non-overlapping `valid_period` ranges in Postgres; keep `impact_direction` strictly on `signal_us_links`, never on `cross_market_signals`.
 3. **Lunar New Year denoising without retroactive mutation** — Flag standalone Jan/Feb signals as `lny_distorted` with `impact_direction = 'neutral'`, and emit a separate `lny_combined_jan_feb` signal on Feb observation using native YTD figures without mutating prior Jan signals.
 4. **Deterministic idempotency** — Deduplicate raw snapshots on `(market, source_origin, payload_sha256)`, exclude `report_date` from `content_sha256` so daily re-exports no-op, and upsert `cross_market_signals` on `(source_market, source_doc_id)` and `signal_us_links` on `(signal_id, us_ticker)`.

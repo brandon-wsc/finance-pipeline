@@ -29,3 +29,35 @@ deployments:
           HTTP_TIMEOUT_SECONDS: "20.0"
           HTTP_MAX_RETRIES: "3"
           HTTP_BACKOFF_SECONDS: "1.0"
+
+  - name: us-market-daily
+    description: Daily EOD ingestion of Alpaca US bars and Finnhub fundamentals/SEC filings for active tw_us_entity_links tickers.
+    entrypoint: src/finance_pipeline/flows/us_market_flow.py:us_market_flow
+    parameters:
+      backfill_days: null
+      tickers: null
+    concurrency_limit: 1
+    schedules:
+      # 22:00 UTC Mon-Fri (17:00 EST / 18:00 EDT — safely after US market close)
+      - cron: "0 22 * * 1-5"
+        timezone: "UTC"
+        active: true
+    work_pool:
+      name: default-managed-pool
+      job_variables:
+        pip_packages:
+          - "."
+        env:
+          DATABASE_URL: "{{ prefect.blocks.secret.neon-database-url }}"
+          ALPACA_API_KEY: "{{ prefect.blocks.secret.alpaca-api-key }}"
+          ALPACA_API_SECRET: "{{ prefect.blocks.secret.alpaca-api-secret }}"
+          FINNHUB_API_KEY: "{{ prefect.blocks.secret.finnhub-api-key }}"
+          ALPACA_FEED: "iex"
+          ALPACA_ADJUSTMENT: "split"
+          FINNHUB_MIN_INTERVAL_SECONDS: "1.05"
+          US_DEFAULT_BACKFILL_DAYS: "365"
+          US_INCREMENTAL_OVERLAP_DAYS: "5"
+          US_FILINGS_LOOKBACK_DAYS: "365"
+          HTTP_TIMEOUT_SECONDS: "20.0"
+          HTTP_MAX_RETRIES: "3"
+          HTTP_BACKOFF_SECONDS: "1.0"

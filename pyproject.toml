@@ -20,6 +20,7 @@ dev = [
 
 [project.scripts]
 tw-revenue-flow = "finance_pipeline.flows.tw_revenue_flow:main"
+us-market-flow = "finance_pipeline.flows.us_market_flow:main"
 tw-seed-links = "finance_pipeline.store:seed_main"
 tw-query = "finance_pipeline.store:query_main"
 
