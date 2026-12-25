@@ -11,6 +11,7 @@ class _McpModel(BaseModel):
 
 class CurrencyMap(_McpModel):
     us_market: Literal["USD"] = "USD"
+    us_fundamentals: str | None = None
     tw_revenue: Literal["TWD_thousands"] = "TWD_thousands"
 
 
@@ -83,12 +84,12 @@ class PriceSummaryItem(_McpModel):
 
 class FundamentalsItem(_McpModel):
     observed_at: str
-    currency: Literal["USD"] = "USD"
-    market_cap_usd_m: float | None = None
+    currency: str
+    market_cap_m: float | None = None
     pe_ttm: float | None = None
-    eps_ttm_usd: float | None = None
-    week52_high_usd: float | None = None
-    week52_low_usd: float | None = None
+    eps_ttm: float | None = None
+    week52_high: float | None = None
+    week52_low: float | None = None
     week52_high_date: str | None = None
     week52_low_date: str | None = None
     revenue_growth_ttm_yoy_pct: float | None = None

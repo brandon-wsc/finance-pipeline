@@ -26,6 +26,8 @@ from finance_pipeline.us_domain import (
     parse_alpaca_bars_page,
     parse_finnhub_filings,
     parse_finnhub_metrics,
+    parse_finnhub_profile_currency,
+    parse_iso_currency,
 )
 
 
@@ -123,15 +125,25 @@ def test_parse_finnhub_metrics_handles_nan_and_empty_payload() -> None:
             "dividendYieldIndicatedAnnual": 1.42,
         }
     }
-    snap1 = parse_finnhub_metrics(tsm, payload, observed_at=observed_at)
+    snap1 = parse_finnhub_metrics(tsm, payload, observed_at=observed_at, currency="TWD")
     snap2 = parse_finnhub_metrics(
-        tsm, payload, observed_at=observed_at + timedelta(days=1)
+        tsm, payload, observed_at=observed_at + timedelta(days=1), currency="twd"
     )
-    assert snap1 is not None and snap2 is not None
-    assert snap1.market_cap_usd_m == Decimal("1007400.2500")
+    snap_usd = parse_finnhub_metrics(tsm, payload, observed_at=observed_at, currency="USD")
+    assert snap1 is not None and snap2 is not None and snap_usd is not None
+    assert snap1.currency == "TWD"
+    assert snap1.market_cap_m == Decimal("1007400.2500")
     assert snap1.pe_ttm == Decimal("27.4500")
     assert snap1.roe_ttm_pct is None
     assert snap1.content_sha256 == snap2.content_sha256
+    assert snap1.content_sha256 != snap_usd.content_sha256
+
+    assert parse_finnhub_profile_currency({"currency": " twd "}) == "TWD"
+    assert parse_finnhub_profile_currency({"currency": ""}) is None
+    assert parse_finnhub_profile_currency({"currency": "US"}) is None
+    assert parse_finnhub_profile_currency({}) is None
+    with pytest.raises(ValueError, match="Invalid ISO currency"):
+        parse_iso_currency("123")
 
 
 def test_parse_finnhub_filings_filters_form4_and_normalizes_et_to_utc() -> None:

@@ -4,7 +4,7 @@ Short map for coding agents. Prefer these sources over inventing parallel docs o
 
 ## What this is
 
-Prefect + PostgreSQL Point-in-Time ingestion pipeline for Taiwan monthly operating revenue from official **TWSE OpenAPI** (`t187ap05_L`) and **TPEx OpenAPI** (`mopsfin_t187ap05_O`) plus daily US market data (**Alpaca Market Data API** EOD bars and **Finnhub API** USD/ADR-normalized fundamentals & SEC filings) for the dynamically tracked `tw_us_entity_links` universe, exposed downstream via a strictly read-only `stdio` MCP server (`finance-mcp` in `src/finance_pipeline/mcp/`).
+Prefect + PostgreSQL Point-in-Time ingestion pipeline for Taiwan monthly operating revenue from official **TWSE OpenAPI** (`t187ap05_L`) and **TPEx OpenAPI** (`mopsfin_t187ap05_O`) plus daily US market data (**Alpaca Market Data API** EOD bars and **Finnhub API** reporting-currency fundamentals & SEC filings) for the dynamically tracked `tw_us_entity_links` universe, exposed downstream via a strictly read-only `stdio` MCP server (`finance-mcp` in `src/finance_pipeline/mcp/`).
 
 ## Single sources of truth
 

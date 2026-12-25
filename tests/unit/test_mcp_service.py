@@ -253,11 +253,11 @@ def _build_fixture_service() -> tuple[ReadOnlyMarketService, _FakeSignalStore]:
         tsm: UsFundamentalsSnapshot(
             us_ticker=tsm,
             observed_at=datetime(2026, 3, 14, 22, 0, tzinfo=UTC),
-            market_cap_usd_m=Decimal("950000.0000"),
+            market_cap_m=Decimal("53550332.0000"),
             pe_ttm=Decimal("24.5000"),
-            eps_ttm_usd=Decimal("7.8000"),
-            week52_high_usd=Decimal("220.0000"),
-            week52_low_usd=Decimal("140.0000"),
+            eps_ttm=Decimal("98.2500"),
+            week52_high=Decimal("2590.0000"),
+            week52_low=Decimal("1430.0000"),
             week52_high_date=date(2026, 2, 18),
             week52_low_date=date(2025, 8, 5),
             revenue_growth_ttm_yoy_pct=Decimal("32.5000"),
@@ -267,6 +267,26 @@ def _build_fixture_service() -> tuple[ReadOnlyMarketService, _FakeSignalStore]:
             beta=Decimal("1.1500"),
             dividend_yield_annual_pct=Decimal("1.4500"),
             content_sha256=_DUMMY_SHA,
+            currency="TWD",
+        ),
+        nvda: UsFundamentalsSnapshot(
+            us_ticker=nvda,
+            observed_at=datetime(2026, 3, 14, 22, 0, tzinfo=UTC),
+            market_cap_m=Decimal("3379440.0000"),
+            pe_ttm=Decimal("42.0000"),
+            eps_ttm=Decimal("3.2000"),
+            week52_high=Decimal("150.0000"),
+            week52_low=Decimal("90.0000"),
+            week52_high_date=date(2026, 2, 18),
+            week52_low_date=date(2025, 8, 5),
+            revenue_growth_ttm_yoy_pct=Decimal("60.0000"),
+            gross_margin_ttm_pct=Decimal("74.0000"),
+            operating_margin_ttm_pct=Decimal("62.0000"),
+            roe_ttm_pct=Decimal("90.0000"),
+            beta=Decimal("1.6500"),
+            dividend_yield_annual_pct=Decimal("0.0300"),
+            content_sha256=_DUMMY_SHA,
+            currency="USD",
         ),
     }
 
@@ -413,6 +433,11 @@ def test_get_us_ticker_brief_adr_vs_supply_chain_and_untracked_error() -> None:
     assert tsm_brief.bars is None
     assert tsm_brief.price_summary.latest_close_usd == 210.0
     assert tsm_brief.fundamentals is not None and tsm_brief.fundamentals.pe_ttm == 24.5
+    assert tsm_brief.fundamentals.currency == "TWD"
+    assert tsm_brief.meta.currencies.us_fundamentals == "TWD"
+    # Non-USD 52-week high must never be compared against USD bar close
+    assert tsm_brief.price_summary.drawdown_from_52w_high_pct is None
+    assert "us_fundamentals_non_usd_reporting_currency" in tsm_brief.meta.warnings
     assert len(tsm_brief.recent_filings) == 1
     assert len(tsm_brief.adr_tw_revenue) == 1
     assert tsm_brief.adr_tw_revenue[0].currency == "TWD_thousands"
@@ -429,6 +454,9 @@ def test_get_us_ticker_brief_adr_vs_supply_chain_and_untracked_error() -> None:
     assert isinstance(nvda_brief, UsTickerBriefResponse)
     assert nvda_brief.equity.universe_group == "us_supply_chain"
     assert nvda_brief.adr_tw_revenue == []
+    assert nvda_brief.meta.currencies.us_fundamentals == "USD"
+    assert "us_fundamentals_non_usd_reporting_currency" not in nvda_brief.meta.warnings
+    assert nvda_brief.price_summary.drawdown_from_52w_high_pct == -8.0
 
     err = service.get_us_ticker_brief("TSLA")
     assert isinstance(err, McpErrorPayload)
