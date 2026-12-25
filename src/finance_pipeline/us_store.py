@@ -76,7 +76,7 @@ ON CONFLICT (us_ticker, trade_date) DO UPDATE SET
     content_sha256 = EXCLUDED.content_sha256,
     updated_at = NOW()
 WHERE us_daily_bars.content_sha256 IS DISTINCT FROM EXCLUDED.content_sha256
-RETURNING (xmax = 0 OR us_daily_bars.content_sha256 = EXCLUDED.content_sha256) AS written;
+RETURNING TRUE AS written;
 """
 
 _UPSERT_US_FUNDAMENTALS_SQL = """
