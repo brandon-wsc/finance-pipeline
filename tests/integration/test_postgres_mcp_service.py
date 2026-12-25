@@ -149,6 +149,10 @@ def test_read_only_mcp_service_end_to_end_and_postgres_ro_enforcement(clean_db: 
     assert isinstance(brief, UsTickerBriefResponse)
     assert brief.price_summary.latest_close_usd == 206.0
     assert brief.fundamentals is not None and brief.fundamentals.pe_ttm == 25.0
+    assert brief.fundamentals.currency == "TWD"
+    assert brief.meta.currencies.us_fundamentals == "TWD"
+    assert brief.price_summary.drawdown_from_52w_high_pct is None
+    assert "us_fundamentals_non_usd_reporting_currency" in brief.meta.warnings
     assert len(brief.recent_filings) == 1
     assert len(brief.adr_tw_revenue) == 1
     assert brief.signal_consensus.positive_count >= 1

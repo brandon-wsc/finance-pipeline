@@ -282,7 +282,8 @@ class UsFundamentalsSnapshot:
 
     def __post_init__(self) -> None:
         _require_tz_aware(self.observed_at, "observed_at")
-        parse_iso_currency(self.currency)
+        if parse_iso_currency(self.currency) != self.currency:
+            raise ValueError(f"currency must be normalized uppercase ISO 4217: {self.currency!r}")
 
 
 @dataclass(frozen=True, slots=True)
