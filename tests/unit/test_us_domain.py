@@ -228,6 +228,16 @@ def test_trailing_returns_consensus_and_event_reactions() -> None:
     assert study.summary.avg_ret_t5_on_positive_pct == Decimal("12.0000")
     assert study.summary.hit_rate_t5 == Decimal("1.0000")
 
+    # PiT as_of cutoff on Mar 4 22:00 UTC (after close): sees T0 (Mar 3) and T+1 (Mar 4), NOT T+5 (Mar 8)
+    pit_study = compute_event_reactions(
+        nvda, [sig], bars, as_of=datetime(2026, 3, 4, 22, 0, tzinfo=UTC)
+    )
+    assert pit_study.summary.event_count == 1
+    pit_ev = pit_study.events[0]
+    assert pit_ev.ret_t0_pct == Decimal("2.0000")
+    assert pit_ev.ret_t1_pct == Decimal("5.0000")
+    assert pit_ev.ret_t5_pct is None
+
 
 def test_us_api_credentials_rejects_missing_keys() -> None:
     with pytest.raises(ValueError, match="ALPACA_API_KEY"):

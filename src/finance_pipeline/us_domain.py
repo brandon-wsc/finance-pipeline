@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
@@ -21,6 +22,7 @@ from finance_pipeline.domain import (
     parse_us_ticker,
 )
 
+logger = logging.getLogger(__name__)
 AccessionNumber = NewType("AccessionNumber", str)
 
 _US_EASTERN = ZoneInfo("America/New_York")
@@ -451,6 +453,8 @@ def parse_alpaca_bars_page(
             )
             if bar is not None:
                 parsed.append(bar)
+            else:
+                logger.warning("Skipping malformed Alpaca bar for %s: %r", ticker, item)
 
     next_token_raw = payload.get(_ALPACA_NEXT_TOKEN_KEY)
     next_token = str(next_token_raw) if isinstance(next_token_raw, str) and next_token_raw else None
@@ -710,17 +714,26 @@ def compute_event_reactions(
     as_of: datetime | None = None,
 ) -> EventReactionStudy:
     """Compute look-ahead-safe T0/T+1/T+5/T+20 US price reactions after TW signal releases."""
+    if as_of is not None:
+        _require_tz_aware(as_of, "as_of")
+        bar_cutoff = effective_us_trade_date(as_of)
+        scoped_bars = [b for b in bars_asc if b.trade_date <= bar_cutoff]
+        scoped_signals = [s for s in signals if s.signal.published_at <= as_of]
+    else:
+        scoped_bars = list(bars_asc)
+        scoped_signals = list(signals)
+
     events: list[RevenueEventReaction] = []
     pos_t5: list[Decimal] = []
     neg_t5: list[Decimal] = []
     hits = 0
     directional_t5_total = 0
 
-    for view in signals:
+    for view in scoped_signals:
         link = next((lnk for lnk in view.links if lnk.us_ticker == us_ticker), None)
         if link is None:
             continue
-        reaction = _build_single_event_reaction(view, link.impact_direction, bars_asc)
+        reaction = _build_single_event_reaction(view, link.impact_direction, scoped_bars)
         events.append(reaction)
         if reaction.ret_t5_pct is not None:
             if reaction.impact_direction is ImpactDirection.POSITIVE:

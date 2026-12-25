@@ -225,18 +225,15 @@ class UsMarketPipeline:
             )
         return self._store.upsert_daily_bars(bars_to_store)
 
-    def _ingest_finnhub_for_ticker(
+    def _ingest_finnhub_metrics_for_ticker(
         self,
         client: httpx.Client,
         ticker: UsTicker,
         *,
         observed_at: datetime,
-        filing_from: date,
-        filing_to: date,
-    ) -> tuple[bool, int]:
+    ) -> bool:
         base_url = self._settings.finnhub_base_url.rstrip("/")
         headers = {"X-Finnhub-Token": self._credentials.finnhub_api_key}
-
         self._pace_finnhub()
         metric_payload = self._get_json(
             client,
@@ -246,12 +243,30 @@ class UsMarketPipeline:
             params={"symbol": str(ticker), "metric": "all"},
             headers=headers,
         )
-        inserted_fund = False
-        if isinstance(metric_payload, Mapping):
-            snapshot = parse_finnhub_metrics(ticker, metric_payload, observed_at=observed_at)
-            if snapshot is not None:
-                inserted_fund = self._store.upsert_fundamentals_snapshot(snapshot)
+        if not isinstance(metric_payload, Mapping):
+            raise UsSourceFetchError(
+                UsDataSource.FINNHUB_METRICS, str(ticker), "unexpected non-object JSON payload"
+            )
+        if metric_payload.get("error"):
+            raise UsSourceFetchError(
+                UsDataSource.FINNHUB_METRICS, str(ticker), f"API error: {metric_payload['error']}"
+            )
+        snapshot = parse_finnhub_metrics(ticker, metric_payload, observed_at=observed_at)
+        if snapshot is None:
+            return False
+        return self._store.upsert_fundamentals_snapshot(snapshot)
 
+    def _ingest_finnhub_filings_for_ticker(
+        self,
+        client: httpx.Client,
+        ticker: UsTicker,
+        *,
+        observed_at: datetime,
+        filing_from: date,
+        filing_to: date,
+    ) -> int:
+        base_url = self._settings.finnhub_base_url.rstrip("/")
+        headers = {"X-Finnhub-Token": self._credentials.finnhub_api_key}
         self._pace_finnhub()
         filings_payload = self._get_json(
             client,
@@ -265,12 +280,16 @@ class UsMarketPipeline:
             },
             headers=headers,
         )
-        filings_written = 0
-        if isinstance(filings_payload, Sequence) and not isinstance(filings_payload, (str, bytes)):
-            filings = parse_finnhub_filings(ticker, filings_payload, observed_at=observed_at)
-            filings_written = self._store.upsert_sec_filings(filings)
-
-        return inserted_fund, filings_written
+        if isinstance(filings_payload, Mapping) and filings_payload.get("error"):
+            raise UsSourceFetchError(
+                UsDataSource.FINNHUB_FILINGS, str(ticker), f"API error: {filings_payload['error']}"
+            )
+        if not isinstance(filings_payload, Sequence) or isinstance(filings_payload, (str, bytes)):
+            raise UsSourceFetchError(
+                UsDataSource.FINNHUB_FILINGS, str(ticker), "unexpected non-array JSON payload"
+            )
+        filings = parse_finnhub_filings(ticker, filings_payload, observed_at=observed_at)
+        return self._store.upsert_sec_filings(filings)
 
     def _resolve_target_tickers(
         self, requested: Sequence[UsTicker] | None
@@ -346,20 +365,26 @@ class UsMarketPipeline:
                     else default_filing_from
                 )
                 try:
-                    inserted, filings_count = self._ingest_finnhub_for_ticker(
+                    if self._ingest_finnhub_metrics_for_ticker(
+                        client, ticker, observed_at=started_at
+                    ):
+                        fundamentals_inserted += 1
+                    else:
+                        fundamentals_unchanged += 1
+                except UsSourceFetchError as exc:
+                    logger.error("Finnhub metrics failed for %s: %s", ticker, exc)
+                    failures.append(str(exc))
+
+                try:
+                    filings_upserted += self._ingest_finnhub_filings_for_ticker(
                         client,
                         ticker,
                         observed_at=started_at,
                         filing_from=filing_from,
                         filing_to=filing_to,
                     )
-                    if inserted:
-                        fundamentals_inserted += 1
-                    else:
-                        fundamentals_unchanged += 1
-                    filings_upserted += filings_count
                 except UsSourceFetchError as exc:
-                    logger.error("Finnhub ingestion failed for %s: %s", ticker, exc)
+                    logger.error("Finnhub filings failed for %s: %s", ticker, exc)
                     failures.append(str(exc))
         finally:
             if owns_client:
