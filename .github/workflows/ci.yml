@@ -53,6 +53,39 @@ jobs:
       - name: Run pr-gate payload matrix
         run: scripts/test-pr-gate.sh
 
+  boundaries:
+    name: Mechanical boundary lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Check AGENTS.md hard boundaries
+        run: python3 scripts/check-boundaries.py
+
+  contract_drift:
+    name: Contract-drift gate
+    runs-on: ubuntu-latest
+    if: github.event_name == 'pull_request' && github.event.pull_request.user.login != 'dependabot[bot]'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Check contract changes against docs/adr and CONTEXT.md
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_LABELS: ${{ join(github.event.pull_request.labels.*.name, ',') }}
+        run: python3 scripts/check-contract-drift.py --base "$BASE_SHA" --head "$HEAD_SHA" --labels "$PR_LABELS"
+
+  audit_gate:
+    name: Advisory swallowed-error audit
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    if: "!contains(github.event.pull_request.labels.*.name, 'audit-exempt')"
+    steps:
+      - uses: actions/checkout@v7
+      - name: Scan for bare or silently swallowed exceptions
+        run: python3 scripts/check-swallowed-errors.py
+
   python:
     name: Python lint, typecheck, and tests
     runs-on: ubuntu-latest
@@ -81,10 +114,11 @@ jobs:
             echo "No pyproject.toml yet; skipping Python gates."
             exit 0
           fi
-          uv sync --dev
+          uv sync --dev --frozen
           uv run ruff check .
           uv run basedpyright
-          uv run pytest
+          uv run pytest --cov=finance_pipeline --cov-report=json:coverage.json
+          python3 scripts/check-coverage-tiers.py coverage.json
 
   secrets:
     name: gitleaks

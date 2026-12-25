@@ -21,6 +21,7 @@ dev = [
     "basedpyright>=1.22.0",
     "mcp>=2.0.0",
     "pytest>=8.3.3",
+    "pytest-cov>=7.1.0",
     "ruff>=0.8.0",
 ]
 
@@ -63,3 +64,6 @@ addopts = "-q"
 markers = [
     "integration: requires a live PostgreSQL database with btree_gist at TEST_DATABASE_URL",
 ]
+
+[tool.uv]
+exclude-newer = "3 days"

@@ -14,6 +14,7 @@ Prefect + PostgreSQL Point-in-Time ingestion pipeline for Taiwan monthly operati
 | Active decisions (ADR) | [`docs/adr/`](docs/adr/) | Active decisions only (git keeps history); ADR changes (create/rewrite/delete) require human approval |
 | Database schema | [`src/finance_pipeline/db/schema.sql`](src/finance_pipeline/db/schema.sql) | Pure relational Postgres + `btree_gist` DDL (no `pgvector`) for TW tables (`raw_revenue_snapshots`, `tw_monthly_revenue`, `tw_us_entity_links`, `cross_market_signals`, `signal_us_links`, `signal_quarantine`), US tables (`us_daily_bars`, `us_fundamentals_snapshots`, `us_sec_filings`), and PiT/universe views (`v_tw_revenue_history`, `v_tw_revenue_current`, `v_us_tracked_universe`) |
 | TW-US entity links seed | [`data/seeds/tw_us_entity_links.json`](data/seeds/tw_us_entity_links.json) | Unified 1:1 TW-to-US ADRs and N:M supply-chain/peer mappings |
+| Verification harness | [`.agents/skills/verify-finance-pipeline/SKILL.md`](.agents/skills/verify-finance-pipeline/SKILL.md) | Isolated Postgres 16 launch, doctor, CLI/MCP recipes, and cleanup |
 
 ## Hard boundaries
 
@@ -35,5 +36,8 @@ Prefect + PostgreSQL Point-in-Time ingestion pipeline for Taiwan monthly operati
 ```bash
 uv run ruff check .
 uv run basedpyright
-uv run pytest
+uv run pytest --cov=finance_pipeline --cov-report=json:coverage.json
+python3 scripts/check-coverage-tiers.py coverage.json
+python3 scripts/check-boundaries.py
+python3 scripts/check-swallowed-errors.py
 ```
