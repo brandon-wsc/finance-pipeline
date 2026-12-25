@@ -22,12 +22,8 @@ deployments:
       name: finance-pipeline
       job_variables:
         pip_packages:
-          - "httpx>=0.27.2"
-          - "psycopg[binary]>=3.2.3"
-          - "pydantic>=2.9.0"
-          - "pydantic-settings>=2.6.0"
+          - "git+https://github.com/brandon-wsc/finance-pipeline.git@{{ $PREFECT_DEPLOY_BRANCH }}"
         env:
-          PYTHONPATH: "src"
           DATABASE_URL: "{{ prefect.blocks.secret.neon-database-url }}"
           YOY_NEUTRAL_DEADBAND_PCT: "2.0"
           HTTP_TIMEOUT_SECONDS: "20.0"
@@ -50,12 +46,8 @@ deployments:
       name: finance-pipeline
       job_variables:
         pip_packages:
-          - "httpx>=0.27.2"
-          - "psycopg[binary]>=3.2.3"
-          - "pydantic>=2.9.0"
-          - "pydantic-settings>=2.6.0"
+          - "git+https://github.com/brandon-wsc/finance-pipeline.git@{{ $PREFECT_DEPLOY_BRANCH }}"
         env:
-          PYTHONPATH: "src"
           DATABASE_URL: "{{ prefect.blocks.secret.neon-database-url }}"
           ALPACA_API_KEY: "{{ prefect.blocks.secret.alpaca-api-key }}"
           ALPACA_API_SECRET: "{{ prefect.blocks.secret.alpaca-api-secret }}"
