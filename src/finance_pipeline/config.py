@@ -17,6 +17,12 @@ DEFAULT_ENTITY_LINKS_SEED_PATH = (
 )
 
 
+def _default_entity_links_seed_path() -> Path:
+    if DEFAULT_ENTITY_LINKS_SEED_PATH.is_file():
+        return DEFAULT_ENTITY_LINKS_SEED_PATH
+    return Path.cwd() / "data" / "seeds" / "tw_us_entity_links.json"
+
+
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
         env_file=".env",
@@ -31,7 +37,7 @@ class Settings(BaseSettings):
     twse_url: str = Field(default=TWSE_DEFAULT_URL, alias="TWSE_OPENAPI_URL")
     tpex_url: str = Field(default=TPEX_DEFAULT_URL, alias="TPEX_OPENAPI_URL")
     entity_links_seed_path: Path = Field(
-        default=DEFAULT_ENTITY_LINKS_SEED_PATH,
+        default_factory=_default_entity_links_seed_path,
         alias="ENTITY_LINKS_SEED_PATH",
     )
     http_timeout_seconds: float = Field(default=20.0, gt=0.0, alias="HTTP_TIMEOUT_SECONDS")

@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import importlib
-import tomllib
 from pathlib import Path
 from typing import Any
 
@@ -9,9 +8,10 @@ import pytest
 import yaml
 from prefect.utilities.templating import apply_values
 
+from finance_pipeline import config as config_module
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
 PREFECT_YAML_PATH = REPO_ROOT / "prefect.yaml"
-PYPROJECT_TOML_PATH = REPO_ROOT / "pyproject.toml"
 CI_WORKFLOW_PATH = REPO_ROOT / ".github" / "workflows" / "ci.yml"
 DEPLOY_WORKFLOW_PATH = REPO_ROOT / ".github" / "workflows" / "deploy.yml"
 
@@ -75,18 +75,29 @@ def test_release_workflows_wire_ci_via_workflow_call_without_duplicate_triggers(
     assert jobs["deploy"]["environment"] == "production"
 
 
-def test_prefect_yaml_managed_pool_installs_runtime_deps_and_sets_pythonpath() -> None:
-    pyproject = tomllib.loads(PYPROJECT_TOML_PATH.read_text(encoding="utf-8"))
-    expected_deps = {
-        dep for dep in pyproject["project"]["dependencies"] if not dep.startswith("prefect")
-    }
+def test_prefect_yaml_managed_pool_installs_release_branch_from_git(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("PREFECT_DEPLOY_BRANCH", "release/v0.2")
     config = _load_yaml(PREFECT_YAML_PATH)
 
+    expected_pkg = "git+https://github.com/brandon-wsc/finance-pipeline.git@release/v0.2"
     for deployment in config["deployments"]:
-        work_pool = deployment["work_pool"]
+        resolved = apply_values(deployment, {}, remove_notset=False)
+        assert isinstance(resolved, dict)
+        work_pool = resolved["work_pool"]
         assert work_pool["name"] == "finance-pipeline"
-        job_vars = work_pool["job_variables"]
-        pip_packages = set(job_vars["pip_packages"])
-        assert "." not in pip_packages
-        assert expected_deps.issubset(pip_packages)
-        assert job_vars["env"]["PYTHONPATH"] == "src"
+        assert work_pool["job_variables"]["pip_packages"] == [expected_pkg]
+
+
+def test_entity_links_seed_path_falls_back_to_cwd_for_wheel_installs(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    missing = tmp_path / "site-packages" / "data" / "seeds" / "tw_us_entity_links.json"
+    monkeypatch.setattr(config_module, "DEFAULT_ENTITY_LINKS_SEED_PATH", missing)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("ENTITY_LINKS_SEED_PATH", raising=False)
+
+    settings = config_module.Settings(_env_file=None)  # type: ignore[call-arg]
+    assert settings.entity_links_seed_path == tmp_path / "data" / "seeds" / "tw_us_entity_links.json"
