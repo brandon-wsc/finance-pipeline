@@ -37,7 +37,7 @@ Prefect + PostgreSQL Point-in-Time ingestion pipeline for Taiwan monthly operati
 uv run ruff check .
 uv run basedpyright
 uv run pytest --cov=finance_pipeline --cov-report=json:coverage.json
-python3 scripts/check-coverage-tiers.py coverage.json
+python3 scripts/check-crap.py coverage.json
 python3 scripts/check-boundaries.py
 python3 scripts/check-swallowed-errors.py
 ```

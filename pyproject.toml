@@ -50,7 +50,7 @@ select = ["E", "F", "I", "UP", "B", "SIM", "C90"]
 ignore = ["E501"]
 
 [tool.ruff.lint.mccabe]
-max-complexity = 12
+max-complexity = 6
 
 [tool.basedpyright]
 pythonVersion = "3.11"
