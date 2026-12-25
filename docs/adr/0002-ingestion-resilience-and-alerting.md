@@ -5,7 +5,7 @@
 
 ## Context
 
-`tw_revenue_flow` runs daily on Prefect Cloud (`default-managed-pool`) against two independent official endpoints: TWSE OpenAPI (`t187ap05_L`) and TPEx OpenAPI (`mopsfin_t187ap05_O`). A single malformed company row must not abort ingestion of the other ~1,800 issuers, and an outage on one exchange must not prevent flushing the healthy exchange's snapshot. Conversely, an exchange outage or empty OpenAPI payload must fail the Prefect flow loudly so Prefect Cloud Email Automation fires.
+`tw_revenue_flow` runs daily on Prefect Cloud (`finance-pipeline`) against two independent official endpoints: TWSE OpenAPI (`t187ap05_L`) and TPEx OpenAPI (`mopsfin_t187ap05_O`). A single malformed company row must not abort ingestion of the other ~1,800 issuers, and an outage on one exchange must not prevent flushing the healthy exchange's snapshot. Conversely, an exchange outage or empty OpenAPI payload must fail the Prefect flow loudly so Prefect Cloud Email Automation fires.
 
 ## Decision
 
