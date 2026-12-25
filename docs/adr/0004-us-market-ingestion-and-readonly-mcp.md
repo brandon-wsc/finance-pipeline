@@ -32,4 +32,4 @@ With TWSE/TPEx monthly operating revenue and curated `tw_us_entity_links` in Pos
 ## Consequences
 
 - **Positive:** Deterministic, low-latency cross-market queries and `T0/T+1/T+5/T+20` event-reaction studies with zero live API calls during agent sessions; strict database-enforced read-only isolation; lightweight Prefect Cloud installs.
-- **Trade-offs:** SIP bars on the free plan are unavailable for the most recent 15 minutes, so a manual run during US market hours cannot see the in-progress session; daily US runs execute a ~38s no-op on US market holidays; no automatic FX conversion between `USD` and `TWD_thousands`.
+- **Trade-offs:** SIP bars on the free plan are unavailable for the most recent 15 minutes, and a manual run during US market hours may store a partial bar for the in-progress session, which the next run's overlap window corrects; daily US runs execute a ~38s no-op on US market holidays; no automatic FX conversion between `USD` and `TWD_thousands`.

@@ -25,6 +25,8 @@ def test_alpaca_bars_end_stays_outside_free_plan_sip_embargo() -> None:
     taipei = timezone(timedelta(hours=8))
     observed_at = datetime(2026, 3, 16, 6, 0, tzinfo=taipei)
     assert alpaca_bars_end(observed_at) == "2026-03-15T21:44:00Z"
+    # Manual run mid-session (15:00 EDT): end stays 16 minutes behind observed_at.
+    assert alpaca_bars_end(datetime(2026, 3, 16, 19, 0, 30, tzinfo=UTC)) == "2026-03-16T18:44:30Z"
 
 
 class _FakeUsStore:
