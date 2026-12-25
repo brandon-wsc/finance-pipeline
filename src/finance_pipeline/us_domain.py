@@ -210,7 +210,7 @@ class UsDailyBar:
     observed_at: datetime
     content_sha256: Sha256Hex
     currency: Literal["USD"] = "USD"
-    feed: Literal["iex", "sip"] = "iex"
+    feed: Literal["iex", "sip"] = "sip"
     adjustment: Literal["raw", "split", "dividend", "all"] = "split"
 
     def __post_init__(self) -> None:
@@ -427,7 +427,7 @@ def parse_alpaca_bars_page(
     payload: Mapping[str, Any],
     *,
     observed_at: datetime,
-    feed: Literal["iex", "sip"] = "iex",
+    feed: Literal["iex", "sip"] = "sip",
     adjustment: Literal["raw", "split", "dividend", "all"] = "split",
 ) -> tuple[list[UsDailyBar], str | None]:
     """Parse one Alpaca /v2/stocks/bars multi-symbol response page."""

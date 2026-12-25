@@ -26,6 +26,16 @@ from finance_pipeline.us_store import UsMarketStore
 
 logger = logging.getLogger(__name__)
 
+# Alpaca free (Basic) plans reject SIP queries reaching into the most recent 15 minutes,
+# so every bars request ends strictly before that window (1-minute safety margin).
+ALPACA_RECENT_DATA_EMBARGO = timedelta(minutes=16)
+
+
+def alpaca_bars_end(observed_at: datetime) -> str:
+    """RFC3339 UTC `end` for Alpaca bars requests, outside the free-plan SIP embargo."""
+    end = (observed_at - ALPACA_RECENT_DATA_EMBARGO).astimezone(UTC)
+    return end.strftime("%Y-%m-%dT%H:%M:%SZ")
+
 
 def _is_retryable_status(status_code: int) -> bool:
     return status_code == 429 or 500 <= status_code < 600
@@ -129,7 +139,6 @@ class UsMarketPipeline:
         tickers: Sequence[UsTicker],
         *,
         start_date: date,
-        end_date: date,
         observed_at: datetime,
     ) -> list[UsDailyBar]:
         if not tickers:
@@ -149,7 +158,7 @@ class UsMarketPipeline:
                 "symbols": symbols_csv,
                 "timeframe": "1Day",
                 "start": start_date.isoformat(),
-                "end": end_date.isoformat(),
+                "end": alpaca_bars_end(observed_at),
                 "feed": self._settings.alpaca_feed,
                 "adjustment": self._settings.alpaca_adjustment,
                 "limit": 10000,
@@ -207,7 +216,6 @@ class UsMarketPipeline:
                     client,
                     backfill_tickers,
                     start_date=start,
-                    end_date=today_utc,
                     observed_at=observed_at,
                 )
             )
@@ -219,7 +227,6 @@ class UsMarketPipeline:
                     client,
                     incremental_tickers,
                     start_date=start,
-                    end_date=today_utc,
                     observed_at=observed_at,
                 )
             )

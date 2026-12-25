@@ -52,7 +52,7 @@ deployments:
           ALPACA_API_KEY: "{{ prefect.blocks.secret.alpaca-api-key }}"
           ALPACA_API_SECRET: "{{ prefect.blocks.secret.alpaca-api-secret }}"
           FINNHUB_API_KEY: "{{ prefect.blocks.secret.finnhub-api-key }}"
-          ALPACA_FEED: "iex"
+          ALPACA_FEED: "sip"
           ALPACA_ADJUSTMENT: "split"
           FINNHUB_MIN_INTERVAL_SECONDS: "1.05"
           US_DEFAULT_BACKFILL_DAYS: "365"
