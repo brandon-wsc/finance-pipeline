@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import importlib
+import tomllib
 from pathlib import Path
 from typing import Any
 
@@ -10,6 +11,7 @@ from prefect.utilities.templating import apply_values
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 PREFECT_YAML_PATH = REPO_ROOT / "prefect.yaml"
+PYPROJECT_TOML_PATH = REPO_ROOT / "pyproject.toml"
 CI_WORKFLOW_PATH = REPO_ROOT / ".github" / "workflows" / "ci.yml"
 DEPLOY_WORKFLOW_PATH = REPO_ROOT / ".github" / "workflows" / "deploy.yml"
 
@@ -71,3 +73,20 @@ def test_release_workflows_wire_ci_via_workflow_call_without_duplicate_triggers(
     assert jobs["deploy"]["needs"] == "ci"
     assert jobs["deploy"]["if"] == "startsWith(github.ref, 'refs/heads/release/')"
     assert jobs["deploy"]["environment"] == "production"
+
+
+def test_prefect_yaml_managed_pool_installs_runtime_deps_and_sets_pythonpath() -> None:
+    pyproject = tomllib.loads(PYPROJECT_TOML_PATH.read_text(encoding="utf-8"))
+    expected_deps = {
+        dep for dep in pyproject["project"]["dependencies"] if not dep.startswith("prefect")
+    }
+    config = _load_yaml(PREFECT_YAML_PATH)
+
+    for deployment in config["deployments"]:
+        work_pool = deployment["work_pool"]
+        assert work_pool["name"] == "finance-pipeline"
+        job_vars = work_pool["job_variables"]
+        pip_packages = set(job_vars["pip_packages"])
+        assert "." not in pip_packages
+        assert expected_deps.issubset(pip_packages)
+        assert job_vars["env"]["PYTHONPATH"] == "src"
