@@ -687,6 +687,49 @@ def _parse_revenue_row(
     )
 
 
+def _parse_or_quarantine_row(
+    *,
+    idx: int,
+    item: object,
+    market: Market,
+    source_url: str,
+    payload_sha: Sha256Hex,
+    observed_at: datetime,
+    source_origin: SourceOrigin,
+    observed_at_precision: ObservedAtPrecision,
+) -> tuple[MonthlyRevenue, str] | QuarantineDraft:
+    if not isinstance(item, dict):
+        row_json = json.dumps({"index": idx, "value": item}, ensure_ascii=False)
+        return QuarantineDraft(
+            market=market,
+            source_doc_id=f"tw_{market.value.lower()}_malformed_row_{idx}_{payload_sha[:12]}",
+            source_url=source_url,
+            reason="Row is not a JSON object",
+            raw_row_json=row_json,
+        )
+
+    row_dict = cast(dict[str, object], item)
+    row_json = json.dumps(row_dict, ensure_ascii=False, sort_keys=True)
+    q_id = _build_quarantine_id(market, row_dict, row_json)
+    try:
+        record = _parse_revenue_row(
+            raw_row=row_dict,
+            market=market,
+            observed_at=observed_at,
+            source_origin=source_origin,
+            observed_at_precision=observed_at_precision,
+        )
+    except (KeyError, ValueError) as exc:
+        return QuarantineDraft(
+            market=market,
+            source_doc_id=q_id,
+            source_url=source_url,
+            reason=str(exc),
+            raw_row_json=row_json,
+        )
+    return record, q_id
+
+
 def parse_snapshot_payload(
     *,
     market: Market,
@@ -722,50 +765,27 @@ def parse_snapshot_payload(
     records: list[MonthlyRevenue] = []
     quarantined: list[QuarantineDraft] = []
     parsed_quarantine_ids: list[str] = []
-    report_date_max: date | None = None
 
     for idx, item in enumerate(decoded):
-        if not isinstance(item, dict):
-            row_json = json.dumps({"index": idx, "value": item}, ensure_ascii=False)
-            quarantined.append(
-                QuarantineDraft(
-                    market=market,
-                    source_doc_id=f"tw_{market.value.lower()}_malformed_row_{idx}_{payload_sha[:12]}",
-                    source_url=source_url,
-                    reason="Row is not a JSON object",
-                    raw_row_json=row_json,
-                )
-            )
+        outcome = _parse_or_quarantine_row(
+            idx=idx,
+            item=item,
+            market=market,
+            source_url=source_url,
+            payload_sha=payload_sha,
+            observed_at=observed_at,
+            source_origin=source_origin,
+            observed_at_precision=observed_at_precision,
+        )
+        if isinstance(outcome, QuarantineDraft):
+            quarantined.append(outcome)
             continue
 
-        row_dict = cast(dict[str, object], item)
-        row_json = json.dumps(row_dict, ensure_ascii=False, sort_keys=True)
-        q_id = _build_quarantine_id(market, row_dict, row_json)
-        try:
-            record = _parse_revenue_row(
-                raw_row=row_dict,
-                market=market,
-                observed_at=observed_at,
-                source_origin=source_origin,
-                observed_at_precision=observed_at_precision,
-            )
-        except (KeyError, ValueError) as exc:
-            quarantined.append(
-                QuarantineDraft(
-                    market=market,
-                    source_doc_id=q_id,
-                    source_url=source_url,
-                    reason=str(exc),
-                    raw_row_json=row_json,
-                )
-            )
-            continue
-
+        record, q_id = outcome
         records.append(record)
         parsed_quarantine_ids.append(q_id)
-        if report_date_max is None or record.report_date > report_date_max:
-            report_date_max = record.report_date
 
+    report_date_max = max((record.report_date for record in records), default=None)
     return RawParseResult(
         snapshot=snapshot,
         report_date_max=report_date_max,
@@ -845,6 +865,36 @@ def _build_signal_links(
     return tuple(built)
 
 
+def _build_common_signal_tags(rev: RevenueRevision) -> tuple[str, ...]:
+    r = rev.revenue
+    tags = [r.market.value.lower()]
+    if r.industry:
+        tags.append(r.industry)
+    if rev.revision_no > 1:
+        tags.append("restatement")
+    if r.source_origin is SourceOrigin.HISTORICAL_BACKFILL:
+        tags.append("historical_backfill")
+    return tuple(tags)
+
+
+def _format_standalone_summary(rev: RevenueRevision) -> str:
+    r = rev.revenue
+    period_iso = r.period_month.to_iso()
+    if rev.is_lny_window:
+        return (
+            f"{r.company_name} ({r.company_code}, {r.market.value}) reported {period_iso} "
+            f"revenue of {_fmt_ntd_k(r.revenue_k)} (YoY {_fmt_pct(r.yoy_pct)}, "
+            f"MoM {_fmt_pct(r.mom_pct)}). Flagged as Lunar New Year distorted; directional "
+            f"impact forced neutral pending Jan+Feb combined figure."
+        )
+    return (
+        f"{r.company_name} ({r.company_code}, {r.market.value}) reported {period_iso} "
+        f"revenue of {_fmt_ntd_k(r.revenue_k)} (YoY {_fmt_pct(r.yoy_pct)}, "
+        f"MoM {_fmt_pct(r.mom_pct)}; YTD {_fmt_ntd_k(r.ytd_revenue_k)}, "
+        f"YTD YoY {_fmt_pct(r.ytd_yoy_pct)})."
+    )
+
+
 def build_signals_for_revenue(
     rev: RevenueRevision,
     entity_links: Sequence[EntityLink],
@@ -865,36 +915,18 @@ def build_signals_for_revenue(
     resolved_policy = policy or SignalPolicy()
     r = rev.revenue
     period_iso = r.period_month.to_iso()
+    common_tags = _build_common_signal_tags(rev)
 
-    common_tags: list[str] = [r.market.value.lower()]
-    if r.industry:
-        common_tags.append(r.industry)
-    if rev.revision_no > 1:
-        common_tags.append("restatement")
-    if r.source_origin is SourceOrigin.HISTORICAL_BACKFILL:
-        common_tags.append("historical_backfill")
-
-    standalone_tags = tuple(
-        [*common_tags, "monthly_revenue", "lny_distorted" if rev.is_lny_window else "yoy_clean"]
+    standalone_tags = (
+        *common_tags,
+        "monthly_revenue",
+        "lny_distorted" if rev.is_lny_window else "yoy_clean",
     )
     standalone_evidence = (
         f"{r.market.value} {r.company_code} {period_iso} revenue {_fmt_ntd_k(r.revenue_k)} "
         f"(YoY {_fmt_pct(r.yoy_pct)}, MoM {_fmt_pct(r.mom_pct)})"
     )
-    if rev.is_lny_window:
-        standalone_summary = (
-            f"{r.company_name} ({r.company_code}, {r.market.value}) reported {period_iso} "
-            f"revenue of {_fmt_ntd_k(r.revenue_k)} (YoY {_fmt_pct(r.yoy_pct)}, "
-            f"MoM {_fmt_pct(r.mom_pct)}). Flagged as Lunar New Year distorted; directional "
-            f"impact forced neutral pending Jan+Feb combined figure."
-        )
-    else:
-        standalone_summary = (
-            f"{r.company_name} ({r.company_code}, {r.market.value}) reported {period_iso} "
-            f"revenue of {_fmt_ntd_k(r.revenue_k)} (YoY {_fmt_pct(r.yoy_pct)}, "
-            f"MoM {_fmt_pct(r.mom_pct)}; YTD {_fmt_ntd_k(r.ytd_revenue_k)}, "
-            f"YTD YoY {_fmt_pct(r.ytd_yoy_pct)})."
-        )
+    standalone_summary = _format_standalone_summary(rev)
 
     standalone_payload: dict[str, object] = {
         "market": r.market.value,

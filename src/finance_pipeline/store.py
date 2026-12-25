@@ -3,12 +3,13 @@ from __future__ import annotations
 import argparse
 import json
 from collections import defaultdict
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
+from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from decimal import Decimal
 from pathlib import Path
-from typing import Any, LiteralString, cast
+from typing import Any, Generic, LiteralString, TypeVar, cast
 
 import psycopg
 from psycopg import Connection, Cursor
@@ -372,6 +373,190 @@ def _row_to_revenue_revision(row: dict[str, Any]) -> RevenueRevision:
     )
 
 
+_QueryT = TypeVar("_QueryT")
+
+
+@dataclass(frozen=True, slots=True)
+class _SqlFilterSpec(Generic[_QueryT]):
+    clause: str
+    extract: Callable[[_QueryT], Any]
+    param_name: str | None = None
+
+
+def _opt_month_date(period: YearMonth | None) -> date | None:
+    return period.to_date() if period is not None else None
+
+
+def _apply_sql_filters(
+    query: _QueryT,
+    specs: Sequence[_SqlFilterSpec[_QueryT]],
+    *,
+    base_clauses: Sequence[str] = (),
+    base_params: dict[str, Any] | None = None,
+) -> tuple[list[str], dict[str, Any]]:
+    where_clauses = list(base_clauses)
+    params = dict(base_params) if base_params else {}
+    for spec in specs:
+        value = spec.extract(query)
+        if not value:
+            continue
+        where_clauses.append(spec.clause)
+        if spec.param_name is not None:
+            params[spec.param_name] = value
+    return where_clauses, params
+
+
+_REVENUE_FILTER_SPECS: tuple[_SqlFilterSpec[RevenueQuery], ...] = (
+    _SqlFilterSpec(
+        "h.company_code = ANY(%(codes)s)",
+        lambda q: [str(c) for c in q.company_codes],
+        "codes",
+    ),
+    _SqlFilterSpec(
+        "h.market = ANY(%(markets)s)",
+        lambda q: [m.value for m in q.markets],
+        "markets",
+    ),
+    _SqlFilterSpec(
+        "h.period_month >= %(period_start)s",
+        lambda q: _opt_month_date(q.period_start),
+        "period_start",
+    ),
+    _SqlFilterSpec(
+        "h.period_month <= %(period_end)s",
+        lambda q: _opt_month_date(q.period_end),
+        "period_end",
+    ),
+    _SqlFilterSpec(
+        "h.source_origin <> 'historical_backfill'",
+        lambda q: q.exclude_backfill,
+    ),
+    _SqlFilterSpec(
+        "h.valid_period @> %(as_of)s::timestamptz",
+        lambda q: q.as_of,
+        "as_of",
+    ),
+)
+
+_SIGNAL_FILTER_SPECS: tuple[_SqlFilterSpec[SignalQuery], ...] = (
+    _SqlFilterSpec("s.published_at <= %(as_of)s", lambda q: q.as_of, "as_of"),
+    _SqlFilterSpec(
+        "s.published_at >= %(since_published_at)s",
+        lambda q: q.since_published_at,
+        "since_published_at",
+    ),
+    _SqlFilterSpec(
+        "s.source_ticker = ANY(%(tw_codes)s)",
+        lambda q: [str(c) for c in q.tw_codes],
+        "tw_codes",
+    ),
+    _SqlFilterSpec(
+        "s.as_of_period = ANY(%(as_of_periods)s)",
+        lambda q: [p.to_iso() for p in q.as_of_periods],
+        "as_of_periods",
+    ),
+    _SqlFilterSpec(
+        "s.report_type = ANY(%(report_types)s)",
+        lambda q: [rt.value for rt in q.report_types],
+        "report_types",
+    ),
+    _SqlFilterSpec("NOT ('lny_distorted' = ANY(s.tags))", lambda q: q.exclude_lny_distorted),
+    _SqlFilterSpec("NOT ('historical_backfill' = ANY(s.tags))", lambda q: q.exclude_backfill),
+)
+
+_SIGNAL_LINK_FILTER_SPECS: tuple[_SqlFilterSpec[SignalQuery], ...] = (
+    _SqlFilterSpec(
+        "l.us_ticker = ANY(%(us_tickers)s)",
+        lambda q: [str(t) for t in q.us_tickers],
+        "us_tickers",
+    ),
+    _SqlFilterSpec(
+        "l.impact_direction = ANY(%(impact_directions)s)",
+        lambda q: [d.value for d in q.impact_directions],
+        "impact_directions",
+    ),
+)
+
+
+def _build_revenue_where_clauses(query: RevenueQuery) -> tuple[list[str], dict[str, Any]]:
+    return _apply_sql_filters(
+        query,
+        _REVENUE_FILTER_SPECS,
+        base_params={"limit": query.limit},
+    )
+
+
+def _build_revenue_query_sql(
+    query: RevenueQuery, where_clauses: Sequence[str]
+) -> LiteralString:
+    where_sql = f"WHERE {' AND '.join(where_clauses)}" if where_clauses else ""
+    if query.as_of is not None:
+        return cast(
+            LiteralString,
+            f"""
+            SELECT DISTINCT ON (h.company_code, h.period_month) h.*
+            FROM v_tw_revenue_history h
+            {where_sql}
+            ORDER BY h.company_code, h.period_month DESC, (h.market = 'TWSE') DESC, h.observed_at DESC
+            LIMIT %(limit)s;
+            """,
+        )
+    if query.include_history:
+        return cast(
+            LiteralString,
+            f"""
+            SELECT h.*
+            FROM v_tw_revenue_history h
+            {where_sql}
+            ORDER BY h.company_code, h.period_month DESC, h.observed_at ASC
+            LIMIT %(limit)s;
+            """,
+        )
+    return cast(
+        LiteralString,
+        f"""
+        SELECT h.*
+        FROM v_tw_revenue_current h
+        {where_sql}
+        ORDER BY h.period_month DESC, h.company_code ASC
+        LIMIT %(limit)s;
+        """,
+    )
+
+
+def _build_link_exists_clause(
+    query: SignalQuery,
+) -> tuple[str | None, dict[str, Any]]:
+    if not (query.us_tickers or query.impact_directions or query.min_confidence > 0.0):
+        return None, {}
+    link_sub_clauses, link_params = _apply_sql_filters(
+        query,
+        _SIGNAL_LINK_FILTER_SPECS,
+        base_clauses=("l.signal_id = s.id", "l.confidence >= %(min_confidence)s"),
+    )
+    clause = f"EXISTS (SELECT 1 FROM signal_us_links l WHERE {' AND '.join(link_sub_clauses)})"
+    return clause, link_params
+
+
+def _collect_signal_where_clauses(
+    query: SignalQuery,
+) -> tuple[list[str], dict[str, Any]]:
+    where_clauses, params = _apply_sql_filters(
+        query,
+        _SIGNAL_FILTER_SPECS,
+        base_clauses=("s.source_market = 'TW'",),
+        base_params={
+            "limit": query.limit,
+            "min_confidence": query.min_confidence,
+        },
+    )
+    link_exists, link_params = _build_link_exists_clause(query)
+    if link_exists is not None:
+        where_clauses.append(link_exists)
+        params.update(link_params)
+    return where_clauses, params
+
+
 class SignalStore:
     """Deep PostgreSQL persistence and Point-in-Time query facade (PgBouncer-safe)."""
 
@@ -591,6 +776,109 @@ class SignalStore:
             raise RuntimeError(f"Failed to insert tw_monthly_revenue for {rec.company_code}")
         return int(inserted_row["id"]), True
 
+    def _upsert_raw_snapshot(
+        self,
+        cur: Cursor[dict[str, Any]],
+        parsed: RawParseResult,
+    ) -> tuple[int, bool]:
+        snap = parsed.snapshot
+        cur.execute(
+            _UPSERT_SNAPSHOT_SQL,
+            {
+                "market": snap.market.value,
+                "source_origin": snap.source_origin.value,
+                "source_url": snap.source_url,
+                "report_date_max": parsed.report_date_max,
+                "observed_at": snap.observed_at,
+                "observed_at_precision": snap.observed_at_precision.value,
+                "last_seen_at": snap.observed_at,
+                "payload_sha256": str(snap.payload_sha256),
+                "row_count": snap.row_count,
+                "payload": snap.raw_payload_json,
+            },
+        )
+        snap_row = cur.fetchone()
+        if snap_row is None:
+            raise RuntimeError("Failed to upsert raw_revenue_snapshots")
+        return int(snap_row["id"]), bool(snap_row["inserted"])
+
+    def _ingest_revenue_records(
+        self,
+        cur: Cursor[dict[str, Any]],
+        snapshot_id: int,
+        parsed: RawParseResult,
+        *,
+        force_reprocess: bool,
+    ) -> tuple[int, int, int, int]:
+        links_by_code = self._load_active_entity_links(cur)
+        rows_inserted = 0
+        rows_unchanged = 0
+        signals_emitted = 0
+        links_upserted = 0
+
+        for rec in parsed.records:
+            row_id, was_inserted = self._upsert_revenue_record(cur, snapshot_id, rec)
+            if was_inserted:
+                rows_inserted += 1
+            else:
+                rows_unchanged += 1
+
+            entity_links = links_by_code.get(rec.company_code, ())
+            if not (was_inserted or force_reprocess) or not entity_links:
+                continue
+
+            cur.execute(_SELECT_HISTORY_BY_ID_SQL, {"id": row_id})
+            hist_row = cur.fetchone()
+            if hist_row is None:
+                continue
+            rev = _row_to_revenue_revision(hist_row)
+            bundles = build_signals_for_revenue(
+                rev, entity_links, parsed.snapshot.source_url, policy=self._policy
+            )
+            s_cnt, l_cnt = self._persist_bundles(cur, bundles)
+            signals_emitted += s_cnt
+            links_upserted += l_cnt
+
+        return rows_inserted, rows_unchanged, signals_emitted, links_upserted
+
+    def _sync_quarantine_records(
+        self,
+        cur: Cursor[dict[str, Any]],
+        snapshot_id: int,
+        parsed: RawParseResult,
+        *,
+        force_reprocess: bool,
+    ) -> int:
+        for q in parsed.quarantined:
+            cur.execute(
+                _UPSERT_QUARANTINE_SQL,
+                {
+                    "snapshot_id": snapshot_id,
+                    "market": q.market.value,
+                    "source_doc_id": q.source_doc_id,
+                    "source_url": q.source_url,
+                    "reason": q.reason,
+                    "raw_row": q.raw_row_json,
+                },
+            )
+
+        if not force_reprocess or not parsed.parsed_quarantine_ids:
+            return 0
+
+        cur.execute(
+            """
+            DELETE FROM signal_quarantine
+            WHERE source_market = 'TW'
+              AND market = %(market)s
+              AND source_doc_id = ANY(%(doc_ids)s);
+            """,
+            {
+                "market": parsed.snapshot.market.value,
+                "doc_ids": list(parsed.parsed_quarantine_ids),
+            },
+        )
+        return cur.rowcount or 0
+
     def ingest_snapshot(
         self,
         parsed: RawParseResult,
@@ -605,27 +893,7 @@ class SignalStore:
                 "SELECT pg_advisory_xact_lock(hashtext(%(lock_key)s));",
                 {"lock_key": f"tw_revenue:{snap.market.value}"},
             )
-            cur.execute(
-                _UPSERT_SNAPSHOT_SQL,
-                {
-                    "market": snap.market.value,
-                    "source_origin": snap.source_origin.value,
-                    "source_url": snap.source_url,
-                    "report_date_max": parsed.report_date_max,
-                    "observed_at": snap.observed_at,
-                    "observed_at_precision": snap.observed_at_precision.value,
-                    "last_seen_at": snap.observed_at,
-                    "payload_sha256": str(snap.payload_sha256),
-                    "row_count": snap.row_count,
-                    "payload": snap.raw_payload_json,
-                },
-            )
-            snap_row = cur.fetchone()
-            if snap_row is None:
-                raise RuntimeError("Failed to upsert raw_revenue_snapshots")
-            snapshot_id = int(snap_row["id"])
-            snap_inserted = bool(snap_row["inserted"])
-
+            snapshot_id, snap_inserted = self._upsert_raw_snapshot(cur, parsed)
             if not snap_inserted and not force_reprocess:
                 conn.commit()
                 return MarketIngestionResult(
@@ -640,62 +908,14 @@ class SignalStore:
                     quarantine_cleared=0,
                 )
 
-            links_by_code = self._load_active_entity_links(cur)
-            rows_inserted = 0
-            rows_unchanged = 0
-            signals_emitted = 0
-            links_upserted = 0
-
-            for rec in parsed.records:
-                row_id, was_inserted = self._upsert_revenue_record(cur, snapshot_id, rec)
-                if was_inserted:
-                    rows_inserted += 1
-                else:
-                    rows_unchanged += 1
-
-                if was_inserted or force_reprocess:
-                    entity_links = links_by_code.get(rec.company_code, [])
-                    if entity_links:
-                        cur.execute(_SELECT_HISTORY_BY_ID_SQL, {"id": row_id})
-                        hist_row = cur.fetchone()
-                        if hist_row is not None:
-                            rev = _row_to_revenue_revision(hist_row)
-                            bundles = build_signals_for_revenue(
-                                rev, entity_links, snap.source_url, policy=self._policy
-                            )
-                            s_cnt, l_cnt = self._persist_bundles(cur, bundles)
-                            signals_emitted += s_cnt
-                            links_upserted += l_cnt
-
-            for q in parsed.quarantined:
-                cur.execute(
-                    _UPSERT_QUARANTINE_SQL,
-                    {
-                        "snapshot_id": snapshot_id,
-                        "market": q.market.value,
-                        "source_doc_id": q.source_doc_id,
-                        "source_url": q.source_url,
-                        "reason": q.reason,
-                        "raw_row": q.raw_row_json,
-                    },
+            rows_inserted, rows_unchanged, signals_emitted, links_upserted = (
+                self._ingest_revenue_records(
+                    cur, snapshot_id, parsed, force_reprocess=force_reprocess
                 )
-
-            quarantine_cleared = 0
-            if force_reprocess and parsed.parsed_quarantine_ids:
-                cur.execute(
-                    """
-                    DELETE FROM signal_quarantine
-                    WHERE source_market = 'TW'
-                      AND market = %(market)s
-                      AND source_doc_id = ANY(%(doc_ids)s);
-                    """,
-                    {
-                        "market": snap.market.value,
-                        "doc_ids": list(parsed.parsed_quarantine_ids),
-                    },
-                )
-                quarantine_cleared = cur.rowcount or 0
-
+            )
+            quarantine_cleared = self._sync_quarantine_records(
+                cur, snapshot_id, parsed, force_reprocess=force_reprocess
+            )
             conn.commit()
             return MarketIngestionResult(
                 market=snap.market,
@@ -748,63 +968,8 @@ class SignalStore:
 
     def get_revenue(self, query: RevenueQuery) -> list[RevenueRevision]:
         """Query current, historical, or exact Point-in-Time canonical revenue."""
-        where_clauses: list[str] = []
-        params: dict[str, Any] = {"limit": query.limit}
-
-        if query.company_codes:
-            where_clauses.append("h.company_code = ANY(%(codes)s)")
-            params["codes"] = [str(c) for c in query.company_codes]
-        if query.markets:
-            where_clauses.append("h.market = ANY(%(markets)s)")
-            params["markets"] = [m.value for m in query.markets]
-        if query.period_start is not None:
-            where_clauses.append("h.period_month >= %(period_start)s")
-            params["period_start"] = query.period_start.to_date()
-        if query.period_end is not None:
-            where_clauses.append("h.period_month <= %(period_end)s")
-            params["period_end"] = query.period_end.to_date()
-        if query.exclude_backfill:
-            where_clauses.append("h.source_origin <> 'historical_backfill'")
-
-        if query.as_of is not None:
-            where_clauses.append("h.valid_period @> %(as_of)s::timestamptz")
-            params["as_of"] = query.as_of
-            where_sql = f"WHERE {' AND '.join(where_clauses)}"
-            sql = cast(
-                LiteralString,
-                f"""
-                SELECT DISTINCT ON (h.company_code, h.period_month) h.*
-                FROM v_tw_revenue_history h
-                {where_sql}
-                ORDER BY h.company_code, h.period_month DESC, (h.market = 'TWSE') DESC, h.observed_at DESC
-                LIMIT %(limit)s;
-                """,
-            )
-        elif query.include_history:
-            where_sql = f"WHERE {' AND '.join(where_clauses)}" if where_clauses else ""
-            sql = cast(
-                LiteralString,
-                f"""
-                SELECT h.*
-                FROM v_tw_revenue_history h
-                {where_sql}
-                ORDER BY h.company_code, h.period_month DESC, h.observed_at ASC
-                LIMIT %(limit)s;
-                """,
-            )
-        else:
-            where_sql = f"WHERE {' AND '.join(where_clauses)}" if where_clauses else ""
-            sql = cast(
-                LiteralString,
-                f"""
-                SELECT h.*
-                FROM v_tw_revenue_current h
-                {where_sql}
-                ORDER BY h.period_month DESC, h.company_code ASC
-                LIMIT %(limit)s;
-                """,
-            )
-
+        where_clauses, params = _build_revenue_where_clauses(query)
+        sql = _build_revenue_query_sql(query, where_clauses)
         with self._connect() as conn, conn.cursor(row_factory=dict_row) as cur:
             cur.execute(sql, params)
             return [_row_to_revenue_revision(row) for row in cur.fetchall()]
@@ -812,45 +977,7 @@ class SignalStore:
     def _build_signal_query_sql(
         self, query: SignalQuery
     ) -> tuple[LiteralString, dict[str, Any]]:
-        where_clauses = ["s.source_market = 'TW'"]
-        params: dict[str, Any] = {
-            "limit": query.limit,
-            "min_confidence": query.min_confidence,
-        }
-        if query.as_of is not None:
-            where_clauses.append("s.published_at <= %(as_of)s")
-            params["as_of"] = query.as_of
-        if query.since_published_at is not None:
-            where_clauses.append("s.published_at >= %(since_published_at)s")
-            params["since_published_at"] = query.since_published_at
-        if query.tw_codes:
-            where_clauses.append("s.source_ticker = ANY(%(tw_codes)s)")
-            params["tw_codes"] = [str(c) for c in query.tw_codes]
-        if query.as_of_periods:
-            where_clauses.append("s.as_of_period = ANY(%(as_of_periods)s)")
-            params["as_of_periods"] = [p.to_iso() for p in query.as_of_periods]
-        if query.report_types:
-            where_clauses.append("s.report_type = ANY(%(report_types)s)")
-            params["report_types"] = [rt.value for rt in query.report_types]
-        if query.exclude_lny_distorted:
-            where_clauses.append("NOT ('lny_distorted' = ANY(s.tags))")
-        if query.exclude_backfill:
-            where_clauses.append("NOT ('historical_backfill' = ANY(s.tags))")
-        if query.us_tickers or query.impact_directions or query.min_confidence > 0.0:
-            link_sub_clauses = [
-                "l.signal_id = s.id",
-                "l.confidence >= %(min_confidence)s",
-            ]
-            if query.us_tickers:
-                link_sub_clauses.append("l.us_ticker = ANY(%(us_tickers)s)")
-                params["us_tickers"] = [str(t) for t in query.us_tickers]
-            if query.impact_directions:
-                link_sub_clauses.append("l.impact_direction = ANY(%(impact_directions)s)")
-                params["impact_directions"] = [d.value for d in query.impact_directions]
-            where_clauses.append(
-                f"EXISTS (SELECT 1 FROM signal_us_links l WHERE {' AND '.join(link_sub_clauses)})"
-            )
-
+        where_clauses, params = _collect_signal_where_clauses(query)
         where_sql = " AND ".join(where_clauses)
         if query.dedupe_revisions:
             sql = cast(

@@ -68,17 +68,22 @@ class _FakeSignalStore:
             out = [r for r in out if r.revenue.observed_at <= query.as_of]
         return out[: query.limit]
 
+    @staticmethod
+    def _signal_matches_filters(view: SignalView, query: SignalQuery) -> bool:
+        if query.as_of is not None and view.signal.published_at > query.as_of:
+            return False
+        if query.exclude_lny_distorted and "lny_distorted" in view.signal.tags:
+            return False
+        if query.tw_codes and view.signal.source_ticker not in query.tw_codes:
+            return False
+        return not (query.as_of_periods and view.signal.as_of_period not in query.as_of_periods)
+
     def get_signals(self, query: SignalQuery) -> list[SignalView]:
         self.last_signal_query = query
+        require_links = bool(query.us_tickers or query.impact_directions or query.min_confidence > 0.0)
         out: list[SignalView] = []
         for view in self._signals:
-            if query.as_of is not None and view.signal.published_at > query.as_of:
-                continue
-            if query.exclude_lny_distorted and "lny_distorted" in view.signal.tags:
-                continue
-            if query.tw_codes and view.signal.source_ticker not in query.tw_codes:
-                continue
-            if query.as_of_periods and view.signal.as_of_period not in query.as_of_periods:
+            if not self._signal_matches_filters(view, query):
                 continue
             matched_links = tuple(
                 lnk
@@ -87,7 +92,7 @@ class _FakeSignalStore:
                 and (not query.us_tickers or lnk.us_ticker in query.us_tickers)
                 and (not query.impact_directions or lnk.impact_direction in query.impact_directions)
             )
-            if (query.us_tickers or query.impact_directions or query.min_confidence > 0.0) and not matched_links:
+            if require_links and not matched_links:
                 continue
             out.append(SignalView(signal_id=view.signal_id, signal=view.signal, links=matched_links))
         return out[: query.limit]

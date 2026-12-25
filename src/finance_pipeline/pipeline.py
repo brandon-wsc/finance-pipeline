@@ -2,7 +2,8 @@ from __future__ import annotations
 
 import logging
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime
 
 import httpx
@@ -67,42 +68,56 @@ class RevenuePipeline:
             (Market.TPEX, self._settings.tpex_url),
         )
 
+    @contextmanager
+    def _open_http_client(self) -> Iterator[httpx.Client]:
+        if self._http_client is not None:
+            yield self._http_client
+            return
+        with httpx.Client(
+            timeout=self._settings.http_timeout_seconds,
+            follow_redirects=True,
+            headers={"User-Agent": "finance-pipeline/0.2 (+TWSE/TPEx OpenAPI)"},
+        ) as client:
+            yield client
+
+    def _attempt_fetch_market(
+        self,
+        client: httpx.Client,
+        market: Market,
+        url: str,
+        *,
+        can_retry: bool,
+    ) -> bytes | str:
+        try:
+            response = client.get(url)
+        except (httpx.TimeoutException, httpx.TransportError) as exc:
+            detail = f"transport error: {exc}"
+            if can_retry:
+                return detail
+            raise SourceFetchError(market, url, detail) from exc
+
+        if response.status_code == 200:
+            if not response.content:
+                raise SourceFetchError(market, url, "HTTP 200 with empty body")
+            return response.content
+
+        detail = f"HTTP {response.status_code}"
+        if _is_retryable_status(response.status_code) and can_retry:
+            return detail
+        raise SourceFetchError(market, url, detail)
+
     def _fetch_market(self, market: Market, url: str) -> bytes:
         max_attempts = self._settings.http_max_retries
-        client = self._http_client
-        owns_client = client is None
-        if client is None:
-            client = httpx.Client(
-                timeout=self._settings.http_timeout_seconds,
-                follow_redirects=True,
-                headers={"User-Agent": "finance-pipeline/0.2 (+TWSE/TPEx OpenAPI)"},
-            )
-
         last_error = "unknown fetch error"
-        try:
+        with self._open_http_client() as client:
             for attempt in range(1, max_attempts + 1):
-                try:
-                    response = client.get(url)
-                except (httpx.TimeoutException, httpx.TransportError) as exc:
-                    last_error = f"transport error: {exc}"
-                    if attempt < max_attempts:
-                        self._sleep(self._settings.http_backoff_seconds * (2 ** (attempt - 1)))
-                        continue
-                    raise SourceFetchError(market, url, last_error) from exc
-
-                if response.status_code == 200:
-                    if not response.content:
-                        raise SourceFetchError(market, url, "HTTP 200 with empty body")
-                    return response.content
-
-                last_error = f"HTTP {response.status_code}"
-                if _is_retryable_status(response.status_code) and attempt < max_attempts:
-                    self._sleep(self._settings.http_backoff_seconds * (2 ** (attempt - 1)))
-                    continue
-                raise SourceFetchError(market, url, last_error)
-        finally:
-            if owns_client:
-                client.close()
+                result = self._attempt_fetch_market(
+                    client, market, url, can_retry=attempt < max_attempts
+                )
+                if isinstance(result, bytes):
+                    return result
+                last_error = result
+                self._sleep(self._settings.http_backoff_seconds * (2 ** (attempt - 1)))
 
         raise SourceFetchError(market, url, last_error)
 
