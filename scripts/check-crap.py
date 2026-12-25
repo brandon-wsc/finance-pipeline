@@ -32,8 +32,8 @@ def compute_crap(complexity: int, coverage: float) -> float:
 
 
 def _is_irrefutable_pattern(pattern: ast.pattern) -> bool:
-    if isinstance(pattern, ast.MatchAs) and pattern.pattern is None:
-        return True
+    if isinstance(pattern, ast.MatchAs):
+        return pattern.pattern is None or _is_irrefutable_pattern(pattern.pattern)
     if isinstance(pattern, ast.MatchOr):
         return any(_is_irrefutable_pattern(sub) for sub in pattern.patterns)
     return False
@@ -88,12 +88,7 @@ def _collect_nested_body_lines(node: ast.AST, excluded: set[int]) -> None:
 
 def _nested_body_lines(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> set[int]:
     excluded: set[int] = set()
-    for stmt in fn.body:
-        if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-            if stmt.body and stmt.end_lineno is not None:
-                excluded.update(range(stmt.body[0].lineno, stmt.end_lineno + 1))
-        else:
-            _collect_nested_body_lines(stmt, excluded)
+    _collect_nested_body_lines(fn, excluded)
     return excluded
 
 

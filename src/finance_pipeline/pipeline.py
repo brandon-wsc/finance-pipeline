@@ -2,12 +2,16 @@ from __future__ import annotations
 
 import logging
 import time
-from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from collections.abc import Callable
 from datetime import UTC, datetime
 
 import httpx
 
+from finance_pipeline._http import (
+    RetryableFetchError,
+    is_retryable_status,
+    managed_http_client,
+)
 from finance_pipeline.config import Settings, get_settings
 from finance_pipeline.domain import (
     IngestionSummary,
@@ -23,10 +27,6 @@ from finance_pipeline.domain import (
 from finance_pipeline.store import SignalStore
 
 logger = logging.getLogger(__name__)
-
-
-def _is_retryable_status(status_code: int) -> bool:
-    return status_code == 429 or 500 <= status_code < 600
 
 
 class RevenuePipeline:
@@ -68,33 +68,16 @@ class RevenuePipeline:
             (Market.TPEX, self._settings.tpex_url),
         )
 
-    @contextmanager
-    def _open_http_client(self) -> Iterator[httpx.Client]:
-        if self._http_client is not None:
-            yield self._http_client
-            return
-        with httpx.Client(
-            timeout=self._settings.http_timeout_seconds,
-            follow_redirects=True,
-            headers={"User-Agent": "finance-pipeline/0.2 (+TWSE/TPEx OpenAPI)"},
-        ) as client:
-            yield client
-
     def _attempt_fetch_market(
         self,
         client: httpx.Client,
         market: Market,
         url: str,
-        *,
-        can_retry: bool,
-    ) -> bytes | str:
+    ) -> bytes:
         try:
             response = client.get(url)
         except (httpx.TimeoutException, httpx.TransportError) as exc:
-            detail = f"transport error: {exc}"
-            if can_retry:
-                return detail
-            raise SourceFetchError(market, url, detail) from exc
+            raise RetryableFetchError(f"transport error: {exc}") from exc
 
         if response.status_code == 200:
             if not response.content:
@@ -102,22 +85,27 @@ class RevenuePipeline:
             return response.content
 
         detail = f"HTTP {response.status_code}"
-        if _is_retryable_status(response.status_code) and can_retry:
-            return detail
+        if is_retryable_status(response.status_code):
+            raise RetryableFetchError(detail)
         raise SourceFetchError(market, url, detail)
 
     def _fetch_market(self, market: Market, url: str) -> bytes:
         max_attempts = self._settings.http_max_retries
         last_error = "unknown fetch error"
-        with self._open_http_client() as client:
+        with managed_http_client(
+            self._http_client,
+            timeout_seconds=self._settings.http_timeout_seconds,
+            user_agent="finance-pipeline/0.2 (+TWSE/TPEx OpenAPI)",
+        ) as client:
             for attempt in range(1, max_attempts + 1):
-                result = self._attempt_fetch_market(
-                    client, market, url, can_retry=attempt < max_attempts
-                )
-                if isinstance(result, bytes):
-                    return result
-                last_error = result
-                self._sleep(self._settings.http_backoff_seconds * (2 ** (attempt - 1)))
+                try:
+                    return self._attempt_fetch_market(client, market, url)
+                except RetryableFetchError as exc:
+                    last_error = str(exc)
+                    if attempt < max_attempts:
+                        self._sleep(self._settings.http_backoff_seconds * (2 ** (attempt - 1)))
+                        continue
+                    raise SourceFetchError(market, url, last_error) from exc.__cause__
 
         raise SourceFetchError(market, url, last_error)
 

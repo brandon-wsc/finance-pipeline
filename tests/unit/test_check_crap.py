@@ -156,6 +156,12 @@ def match_variants(x):
             return 0
 
 
+def match_irrefutable_as(x):
+    match x:
+        case (1 | _) as z:
+            return z
+
+
 def nested_defs(x):
     def inner(y):
         if y:

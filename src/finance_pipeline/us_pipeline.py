@@ -2,13 +2,17 @@ from __future__ import annotations
 
 import logging
 import time
-from collections.abc import Callable, Iterator, Mapping, Sequence
-from contextlib import contextmanager
+from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 import httpx
 
+from finance_pipeline._http import (
+    RetryableFetchError,
+    is_retryable_status,
+    managed_http_client,
+)
 from finance_pipeline.config import Settings, get_settings
 from finance_pipeline.domain import UsTicker
 from finance_pipeline.us_domain import (
@@ -37,14 +41,6 @@ def alpaca_bars_end(observed_at: datetime) -> str:
     """RFC3339 UTC `end` for Alpaca bars requests, outside the free-plan SIP embargo."""
     end = (observed_at - ALPACA_RECENT_DATA_EMBARGO).astimezone(UTC)
     return end.strftime("%Y-%m-%dT%H:%M:%SZ")
-
-
-def _is_retryable_status(status_code: int) -> bool:
-    return status_code == 429 or 500 <= status_code < 600
-
-
-class _RetryableFetchError(RuntimeError):
-    """Internal signal from a single HTTP attempt that the caller may retry."""
 
 
 class UsMarketPipeline:
@@ -116,7 +112,7 @@ class UsMarketPipeline:
         try:
             response = client.get(url, params=params, headers=headers)
         except (httpx.TimeoutException, httpx.TransportError) as exc:
-            raise _RetryableFetchError(f"transport error: {exc}") from exc
+            raise RetryableFetchError(f"transport error: {exc}") from exc
 
         if response.status_code == 200:
             try:
@@ -125,8 +121,8 @@ class UsMarketPipeline:
                 raise UsSourceFetchError(source, target, f"invalid JSON: {exc}") from exc
 
         detail = f"HTTP {response.status_code}"
-        if _is_retryable_status(response.status_code):
-            raise _RetryableFetchError(detail)
+        if is_retryable_status(response.status_code):
+            raise RetryableFetchError(detail)
         raise UsSourceFetchError(source, target, detail)
 
     def _get_json(
@@ -151,7 +147,7 @@ class UsMarketPipeline:
                     params=params,
                     headers=headers,
                 )
-            except _RetryableFetchError as exc:
+            except RetryableFetchError as exc:
                 last_error = str(exc)
                 if attempt < max_attempts:
                     self._sleep(self._settings.http_backoff_seconds * (2 ** (attempt - 1)))
@@ -384,18 +380,6 @@ class UsMarketPipeline:
             )
         return tuple(requested)
 
-    @contextmanager
-    def _managed_http_client(self) -> Iterator[httpx.Client]:
-        if self._http_client is not None:
-            yield self._http_client
-            return
-        with httpx.Client(
-            timeout=self._settings.http_timeout_seconds,
-            follow_redirects=True,
-            headers={"User-Agent": "finance-pipeline/0.2 (+US Market Ingestion)"},
-        ) as client:
-            yield client
-
     def _ingest_alpaca_phase(
         self,
         client: httpx.Client,
@@ -474,7 +458,11 @@ class UsMarketPipeline:
         fundamentals_unchanged = 0
         filings_upserted = 0
 
-        with self._managed_http_client() as client:
+        with managed_http_client(
+            self._http_client,
+            timeout_seconds=self._settings.http_timeout_seconds,
+            user_agent="finance-pipeline/0.2 (+US Market Ingestion)",
+        ) as client:
             bar_result = self._ingest_alpaca_phase(
                 client,
                 target_tickers,
