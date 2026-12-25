@@ -472,6 +472,7 @@ class SignalQuery:
     tw_codes: tuple[TwCode, ...] = ()
     as_of_periods: tuple[YearMonth, ...] = ()
     report_types: tuple[SignalKind, ...] = ()
+    impact_directions: tuple[ImpactDirection, ...] = ()
     exclude_lny_distorted: bool = True
     exclude_backfill: bool = False
     dedupe_revisions: bool = True
