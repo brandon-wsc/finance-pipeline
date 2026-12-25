@@ -2,9 +2,10 @@ name: CI
 
 on:
   push:
-    branches: [main, "release/**"]
+    branches: [main]
   pull_request:
     types: [opened, synchronize, reopened, edited, labeled, unlabeled]
+  workflow_call:
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}

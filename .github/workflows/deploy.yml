@@ -1,0 +1,53 @@
+name: Deploy
+
+on:
+  push:
+    branches: ["release/**"]
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  ci:
+    if: startsWith(github.ref, 'refs/heads/release/')
+    uses: ./.github/workflows/ci.yml
+    secrets: inherit
+
+  deploy:
+    name: Deploy to Prefect Cloud
+    needs: ci
+    if: startsWith(github.ref, 'refs/heads/release/')
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
+      - name: Verify Prefect Cloud secrets
+        env:
+          PREFECT_API_KEY: ${{ secrets.PREFECT_API_KEY }}
+          PREFECT_API_URL: ${{ secrets.PREFECT_API_URL }}
+        run: |
+          missing=0
+          if [ -z "$PREFECT_API_KEY" ]; then
+            echo "::error::Missing required GitHub 'production' environment secret: PREFECT_API_KEY"
+            missing=1
+          fi
+          if [ -z "$PREFECT_API_URL" ]; then
+            echo "::error::Missing required GitHub 'production' environment secret: PREFECT_API_URL"
+            missing=1
+          fi
+          exit "$missing"
+      - name: Install runtime dependencies
+        run: uv sync --frozen --no-dev
+      - name: Deploy flows to Prefect Cloud
+        env:
+          PREFECT_API_KEY: ${{ secrets.PREFECT_API_KEY }}
+          PREFECT_API_URL: ${{ secrets.PREFECT_API_URL }}
+          PREFECT_DEPLOY_BRANCH: ${{ github.ref_name }}
+          PREFECT_CLI_PROMPT: "false"
+        run: uv run --no-sync prefect deploy --no-prompt --all
