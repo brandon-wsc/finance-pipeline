@@ -92,11 +92,18 @@ class _FakeSignalStore:
             out.append(SignalView(signal_id=view.signal_id, signal=view.signal, links=matched_links))
         return out[: query.limit]
 
-    def get_latest_tw_freshness(self) -> tuple[YearMonth | None, datetime | None]:
-        if not self._revenues:
+    def get_latest_tw_freshness(
+        self, *, as_of: datetime | None = None
+    ) -> tuple[YearMonth | None, datetime | None]:
+        scoped = (
+            [r for r in self._revenues if r.revenue.observed_at <= as_of]
+            if as_of is not None
+            else self._revenues
+        )
+        if not scoped:
             return None, None
-        latest_p = max(r.revenue.period_month for r in self._revenues)
-        latest_obs = max(r.revenue.observed_at for r in self._revenues)
+        latest_p = max(r.revenue.period_month for r in scoped)
+        latest_obs = max(r.revenue.observed_at for r in scoped)
         return latest_p, latest_obs
 
 
@@ -482,6 +489,16 @@ def test_query_cross_market_signals_filters_direction_and_lny() -> None:
     )
     assert isinstance(all_tsm, CrossMarketSignalsResponse)
     assert all_tsm.count == 2
+
+    untracked = service.query_cross_market_signals(us_tickers=["TSLA"])
+    assert isinstance(untracked, McpErrorPayload)
+    assert untracked.error_code == "TICKER_NOT_TRACKED"
+    assert untracked.tracked_universe == ["TSM", "NVDA"]
+
+    # Freshness respects as_of cutoff (no post-as_of look-ahead leakage)
+    early = service.get_us_ticker_brief("TSM", as_of="2026-03-01")
+    assert isinstance(early, UsTickerBriefResponse)
+    assert early.meta.freshness.tw_latest_period is None
 
 
 def test_signal_store_read_only_blocks_writes() -> None:

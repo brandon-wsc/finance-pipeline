@@ -960,17 +960,24 @@ class SignalStore:
             cur.execute(select_signals_sql, params)
             return self._hydrate_signal_views(cur, cur.fetchall(), query)
 
-    def get_latest_tw_freshness(self) -> tuple[YearMonth | None, datetime | None]:
+    def get_latest_tw_freshness(
+        self, *, as_of: datetime | None = None
+    ) -> tuple[YearMonth | None, datetime | None]:
         """Return `(latest_period_month, latest_observed_at)` across `tw_monthly_revenue`."""
+        where_sql = "WHERE lower(valid_period) <= %(as_of)s" if as_of is not None else ""
+        params: dict[str, Any] = {"as_of": as_of} if as_of is not None else {}
+        sql = cast(
+            LiteralString,
+            f"""
+            SELECT
+                MAX(period_month) AS latest_period,
+                MAX(lower(valid_period)) AS latest_observed_at
+            FROM tw_monthly_revenue
+            {where_sql};
+            """,
+        )
         with self._connect() as conn, conn.cursor(row_factory=dict_row) as cur:
-            cur.execute(
-                """
-                SELECT
-                    MAX(period_month) AS latest_period,
-                    MAX(lower(valid_period)) AS latest_observed_at
-                FROM tw_monthly_revenue;
-                """
-            )
+            cur.execute(sql, params)
             row = cur.fetchone()
             if row is None:
                 return None, None

@@ -63,7 +63,9 @@ class ReadOnlySignalStore(Protocol):
 
     def get_signals(self, query: SignalQuery) -> list[SignalView]: ...
 
-    def get_latest_tw_freshness(self) -> tuple[YearMonth | None, datetime | None]: ...
+    def get_latest_tw_freshness(
+        self, *, as_of: datetime | None = None
+    ) -> tuple[YearMonth | None, datetime | None]: ...
 
 
 class ReadOnlyUsStore(Protocol):
@@ -244,6 +246,19 @@ def _to_tracked_equity_item(
     )
 
 
+def _build_warnings(
+    *,
+    bars: Sequence[UsDailyBar] = (),
+    exclude_lny_distorted: bool = False,
+) -> list[str]:
+    warnings: list[str] = []
+    if any(b.feed == "iex" for b in bars):
+        warnings.append("us_bar_volume_is_iex_only")
+    if exclude_lny_distorted:
+        warnings.append("lny_distorted_signals_excluded")
+    return warnings
+
+
 class ReadOnlyMarketService:
     """Transport-agnostic read-only Postgres service backing the 5 MCP tools."""
 
@@ -271,7 +286,7 @@ class ReadOnlyMarketService:
         us_latest_fundamentals_at: datetime | None,
         warnings: Sequence[str] = (),
     ) -> ResponseMeta:
-        tw_period, tw_obs = self._signal_store.get_latest_tw_freshness()
+        tw_period, tw_obs = self._signal_store.get_latest_tw_freshness(as_of=as_of)
         deduped_warnings = list(dict.fromkeys(warnings))
         return ResponseMeta(
             as_of=as_of.isoformat() if as_of is not None else None,
@@ -286,38 +301,33 @@ class ReadOnlyMarketService:
             warnings=deduped_warnings,
         )
 
+    def _ticker_not_tracked_error(
+        self, raw_ticker: str, tracked_tickers: list[str], *, as_of: datetime | None = None
+    ) -> McpErrorPayload:
+        return McpErrorPayload(
+            error_code="TICKER_NOT_TRACKED",
+            message=(
+                f"Ticker '{raw_ticker}' is not in the tracked Taiwan-US universe. "
+                "Choose one of tracked_universe."
+            ),
+            tracked_universe=tracked_tickers,
+            meta=self._build_meta(
+                as_of=as_of, us_latest_bar_date=None, us_latest_fundamentals_at=None
+            ),
+        )
+
     def _resolve_tracked_equity(
-        self, raw_ticker: str
+        self, raw_ticker: str, *, as_of: datetime | None = None
     ) -> tuple[TrackedUsEquity | None, McpErrorPayload | None]:
         universe = self._us_store.list_tracked_universe()
         tracked_tickers = [str(eq.us_ticker) for eq in universe]
         try:
             ticker = parse_us_ticker(raw_ticker)
         except ValueError:
-            return None, McpErrorPayload(
-                error_code="TICKER_NOT_TRACKED",
-                message=(
-                    f"Ticker '{raw_ticker}' is not in the tracked Taiwan-US universe. "
-                    "Choose one of tracked_universe."
-                ),
-                tracked_universe=tracked_tickers,
-                meta=self._build_meta(
-                    as_of=None, us_latest_bar_date=None, us_latest_fundamentals_at=None
-                ),
-            )
+            return None, self._ticker_not_tracked_error(raw_ticker, tracked_tickers, as_of=as_of)
         match = next((eq for eq in universe if eq.us_ticker == ticker), None)
         if match is None:
-            return None, McpErrorPayload(
-                error_code="TICKER_NOT_TRACKED",
-                message=(
-                    f"Ticker '{ticker}' is not in the tracked Taiwan-US universe. "
-                    "Choose one of tracked_universe."
-                ),
-                tracked_universe=tracked_tickers,
-                meta=self._build_meta(
-                    as_of=None, us_latest_bar_date=None, us_latest_fundamentals_at=None
-                ),
-            )
+            return None, self._ticker_not_tracked_error(str(ticker), tracked_tickers, as_of=as_of)
         return match, None
 
     def _invalid_param(self, message: str) -> McpErrorPayload:
@@ -385,7 +395,7 @@ class ReadOnlyMarketService:
         except ValueError as exc:
             return self._invalid_param(f"Invalid as_of timestamp: {exc}")
 
-        equity, err = self._resolve_tracked_equity(us_ticker)
+        equity, err = self._resolve_tracked_equity(us_ticker, as_of=as_of_dt)
         if err is not None or equity is None:
             return err or self._invalid_param("Ticker resolution failed")
 
@@ -427,11 +437,7 @@ class ReadOnlyMarketService:
         )
         consensus = compute_signal_consensus(signals, equity.us_ticker)
 
-        warnings: list[str] = []
-        if any(b.feed == "iex" for b in bars):
-            warnings.append("us_bar_volume_is_iex_only")
-        if exclude_lny_distorted:
-            warnings.append("lny_distorted_signals_excluded")
+        warnings = _build_warnings(bars=bars, exclude_lny_distorted=exclude_lny_distorted)
 
         latest_bar_date = bars[-1].trade_date if bars else None
         latest_fund_at = fundamentals.observed_at if fundamentals else None
@@ -489,7 +495,7 @@ class ReadOnlyMarketService:
         except ValueError as exc:
             return self._invalid_param(f"Invalid as_of timestamp: {exc}")
 
-        equity, err = self._resolve_tracked_equity(us_ticker)
+        equity, err = self._resolve_tracked_equity(us_ticker, as_of=as_of_dt)
         if err is not None or equity is None:
             return err or self._invalid_param("Ticker resolution failed")
 
@@ -514,11 +520,7 @@ class ReadOnlyMarketService:
         )
         study = compute_event_reactions(equity.us_ticker, signals, bars, as_of=as_of_dt)
 
-        warnings: list[str] = []
-        if any(b.feed == "iex" for b in bars):
-            warnings.append("us_bar_volume_is_iex_only")
-        if exclude_lny_distorted:
-            warnings.append("lny_distorted_signals_excluded")
+        warnings = _build_warnings(bars=bars, exclude_lny_distorted=exclude_lny_distorted)
 
         return RevenueEventReactionsResponse(
             us_ticker=str(equity.us_ticker),
@@ -584,7 +586,7 @@ class ReadOnlyMarketService:
         if start_d is not None and end_d is not None and start_d > end_d:
             return self._invalid_param("start_date must be <= end_date")
 
-        equity, err = self._resolve_tracked_equity(us_ticker)
+        equity, err = self._resolve_tracked_equity(us_ticker, as_of=as_of_dt)
         if err is not None or equity is None:
             return err or self._invalid_param("Ticker resolution failed")
 
@@ -601,7 +603,7 @@ class ReadOnlyMarketService:
             pct = ((bars[-1].close_usd - bars[0].close_usd) / bars[0].close_usd) * Decimal("100")
             period_return_pct = float(pct.quantize(Decimal("0.0001")))
 
-        warnings = ["us_bar_volume_is_iex_only"] if any(b.feed == "iex" for b in bars) else []
+        warnings = _build_warnings(bars=bars)
         return UsPriceHistoryResponse(
             us_ticker=str(equity.us_ticker),
             bars=[_to_bar_item(b) for b in bars],
@@ -623,6 +625,25 @@ class ReadOnlyMarketService:
 
     # --- Tool 5: query_cross_market_signals ---
 
+    def _validate_tracked_us_tickers(
+        self, raw_tickers: Sequence[str], *, as_of: datetime | None
+    ) -> tuple[tuple[UsTicker, ...] | None, McpErrorPayload | None]:
+        if not raw_tickers:
+            return (), None
+        universe = self._us_store.list_tracked_universe()
+        tracked_set = {eq.us_ticker for eq in universe}
+        tracked_list = [str(eq.us_ticker) for eq in universe]
+        parsed: list[UsTicker] = []
+        for raw in raw_tickers:
+            try:
+                ticker = parse_us_ticker(raw)
+            except ValueError:
+                return None, self._ticker_not_tracked_error(raw, tracked_list, as_of=as_of)
+            if ticker not in tracked_set:
+                return None, self._ticker_not_tracked_error(str(ticker), tracked_list, as_of=as_of)
+            parsed.append(ticker)
+        return tuple(parsed), None
+
     def query_cross_market_signals(
         self,
         *,
@@ -641,7 +662,6 @@ class ReadOnlyMarketService:
             return self._invalid_param("min_confidence must be between 0.0 and 1.0")
         try:
             as_of_dt = _parse_as_of(as_of)
-            parsed_us = tuple(parse_us_ticker(t) for t in (us_tickers or ()))
             parsed_tw = tuple(parse_tw_code(c) for c in (tw_codes or ()))
             parsed_periods = tuple(YearMonth.from_iso(p) for p in (as_of_periods or ()))
             parsed_dirs = (
@@ -649,6 +669,12 @@ class ReadOnlyMarketService:
             )
         except ValueError as exc:
             return self._invalid_param(str(exc))
+
+        parsed_us, ticker_err = self._validate_tracked_us_tickers(
+            us_tickers or (), as_of=as_of_dt
+        )
+        if ticker_err is not None or parsed_us is None:
+            return ticker_err or self._invalid_param("Invalid us_tickers")
 
         views = self._signal_store.get_signals(
             SignalQuery(
@@ -662,7 +688,7 @@ class ReadOnlyMarketService:
                 limit=limit,
             )
         )
-        warnings = ["lny_distorted_signals_excluded"] if exclude_lny_distorted else []
+        warnings = _build_warnings(exclude_lny_distorted=exclude_lny_distorted)
         items = [_to_signal_item(v) for v in views]
         return CrossMarketSignalsResponse(
             count=len(items),
