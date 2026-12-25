@@ -76,19 +76,32 @@ def test_us_universe_derivation_idempotent_upserts_and_pit_reads(clean_db: str) 
     bars_after_close = us_store.get_bars(tsm, as_of=datetime(2026, 3, 13, 20, 0, tzinfo=UTC))
     assert [b.trade_date for b in bars_after_close] == [date(2026, 3, 12), date(2026, 3, 13)]
 
-    # Fundamentals idempotency & PiT
-    snap1 = parse_finnhub_metrics(tsm, {"metric": {"peTTM": 25.0, "marketCapitalization": 900000}}, observed_at=t1)
+    # Fundamentals idempotency, reporting currency round-trip & PiT
+    snap1 = parse_finnhub_metrics(
+        tsm,
+        {"metric": {"peTTM": 25.0, "marketCapitalization": 53550332}},
+        observed_at=t1,
+        currency="TWD",
+    )
     assert snap1 is not None
     assert us_store.upsert_fundamentals_snapshot(snap1) is True
     assert us_store.upsert_fundamentals_snapshot(snap1) is False
 
     t2 = datetime(2026, 3, 15, 22, 0, tzinfo=UTC)
-    snap2 = parse_finnhub_metrics(tsm, {"metric": {"peTTM": 26.5, "marketCapitalization": 940000}}, observed_at=t2)
+    snap2 = parse_finnhub_metrics(
+        tsm,
+        {"metric": {"peTTM": 26.5, "marketCapitalization": 54000000}},
+        observed_at=t2,
+        currency="TWD",
+    )
     assert snap2 is not None
     assert us_store.upsert_fundamentals_snapshot(snap2) is True
 
     pit_snap = us_store.get_latest_fundamentals(tsm, as_of=t1)
-    assert pit_snap is not None and pit_snap.pe_ttm == Decimal("25.0000")
+    assert pit_snap is not None
+    assert pit_snap.pe_ttm == Decimal("25.0000")
+    assert pit_snap.currency == "TWD"
+    assert pit_snap.market_cap_m == Decimal("53550332.0000")
 
     # SEC filings PiT
     filings = parse_finnhub_filings(

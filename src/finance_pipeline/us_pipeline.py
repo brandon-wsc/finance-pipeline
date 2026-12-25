@@ -21,6 +21,7 @@ from finance_pipeline.us_domain import (
     parse_alpaca_bars_page,
     parse_finnhub_filings,
     parse_finnhub_metrics,
+    parse_finnhub_profile_currency,
 )
 from finance_pipeline.us_store import UsMarketStore
 
@@ -232,6 +233,39 @@ class UsMarketPipeline:
             )
         return self._store.upsert_daily_bars(bars_to_store)
 
+    def _fetch_finnhub_reporting_currency(
+        self,
+        client: httpx.Client,
+        ticker: UsTicker,
+    ) -> str:
+        base_url = self._settings.finnhub_base_url.rstrip("/")
+        headers = {"X-Finnhub-Token": self._credentials.finnhub_api_key}
+        self._pace_finnhub()
+        profile_payload = self._get_json(
+            client,
+            source=UsDataSource.FINNHUB_PROFILE,
+            target=str(ticker),
+            url=f"{base_url}/stock/profile2",
+            params={"symbol": str(ticker)},
+            headers=headers,
+        )
+        if not isinstance(profile_payload, Mapping):
+            raise UsSourceFetchError(
+                UsDataSource.FINNHUB_PROFILE, str(ticker), "unexpected non-object JSON payload"
+            )
+        if profile_payload.get("error"):
+            raise UsSourceFetchError(
+                UsDataSource.FINNHUB_PROFILE, str(ticker), f"API error: {profile_payload['error']}"
+            )
+        currency = parse_finnhub_profile_currency(profile_payload)
+        if currency is None:
+            raise UsSourceFetchError(
+                UsDataSource.FINNHUB_PROFILE,
+                str(ticker),
+                "missing or invalid ISO currency in /stock/profile2 payload",
+            )
+        return currency
+
     def _ingest_finnhub_metrics_for_ticker(
         self,
         client: httpx.Client,
@@ -239,6 +273,7 @@ class UsMarketPipeline:
         *,
         observed_at: datetime,
     ) -> bool:
+        reporting_currency = self._fetch_finnhub_reporting_currency(client, ticker)
         base_url = self._settings.finnhub_base_url.rstrip("/")
         headers = {"X-Finnhub-Token": self._credentials.finnhub_api_key}
         self._pace_finnhub()
@@ -258,7 +293,12 @@ class UsMarketPipeline:
             raise UsSourceFetchError(
                 UsDataSource.FINNHUB_METRICS, str(ticker), f"API error: {metric_payload['error']}"
             )
-        snapshot = parse_finnhub_metrics(ticker, metric_payload, observed_at=observed_at)
+        snapshot = parse_finnhub_metrics(
+            ticker,
+            metric_payload,
+            observed_at=observed_at,
+            currency=reporting_currency,
+        )
         if snapshot is None:
             return False
         return self._store.upsert_fundamentals_snapshot(snapshot)

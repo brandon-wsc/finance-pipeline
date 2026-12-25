@@ -20,6 +20,7 @@ from finance_pipeline.domain import (
 from finance_pipeline.mcp.schemas import (
     CrossMarketSignalItem,
     CrossMarketSignalsResponse,
+    CurrencyMap,
     EventReactionSummaryItem,
     FreshnessMeta,
     FundamentalsItem,
@@ -153,11 +154,12 @@ def _to_fundamentals_item(snap: UsFundamentalsSnapshot | None) -> FundamentalsIt
         return None
     return FundamentalsItem(
         observed_at=snap.observed_at.isoformat(),
-        market_cap_usd_m=_dec(snap.market_cap_usd_m),
+        currency=snap.currency,
+        market_cap_m=_dec(snap.market_cap_m),
         pe_ttm=_dec(snap.pe_ttm),
-        eps_ttm_usd=_dec(snap.eps_ttm_usd),
-        week52_high_usd=_dec(snap.week52_high_usd),
-        week52_low_usd=_dec(snap.week52_low_usd),
+        eps_ttm=_dec(snap.eps_ttm),
+        week52_high=_dec(snap.week52_high),
+        week52_low=_dec(snap.week52_low),
         week52_high_date=snap.week52_high_date.isoformat() if snap.week52_high_date else None,
         week52_low_date=snap.week52_low_date.isoformat() if snap.week52_low_date else None,
         revenue_growth_ttm_yoy_pct=_dec(snap.revenue_growth_ttm_yoy_pct),
@@ -249,11 +251,14 @@ def _to_tracked_equity_item(
 def _build_warnings(
     *,
     bars: Sequence[UsDailyBar] = (),
+    fundamentals: UsFundamentalsSnapshot | None = None,
     exclude_lny_distorted: bool = False,
 ) -> list[str]:
     warnings: list[str] = []
     if any(b.feed == "iex" for b in bars):
         warnings.append("us_bar_volume_is_iex_only")
+    if fundamentals is not None and fundamentals.currency != "USD":
+        warnings.append("us_fundamentals_non_usd_reporting_currency")
     if exclude_lny_distorted:
         warnings.append("lny_distorted_signals_excluded")
     return warnings
@@ -284,12 +289,14 @@ class ReadOnlyMarketService:
         as_of: datetime | None,
         us_latest_bar_date: date | None,
         us_latest_fundamentals_at: datetime | None,
+        us_fundamentals_currency: str | None = None,
         warnings: Sequence[str] = (),
     ) -> ResponseMeta:
         tw_period, tw_obs = self._signal_store.get_latest_tw_freshness(as_of=as_of)
         deduped_warnings = list(dict.fromkeys(warnings))
         return ResponseMeta(
             as_of=as_of.isoformat() if as_of is not None else None,
+            currencies=CurrencyMap(us_fundamentals=us_fundamentals_currency),
             freshness=FreshnessMeta(
                 us_latest_bar_date=us_latest_bar_date.isoformat() if us_latest_bar_date else None,
                 us_latest_fundamentals_at=(
@@ -431,13 +438,22 @@ class ReadOnlyMarketService:
             else []
         )
 
+        week52_high_usd = (
+            fundamentals.week52_high
+            if fundamentals is not None and fundamentals.currency == "USD"
+            else None
+        )
         trailing = compute_trailing_returns(
             bars,
-            week52_high_usd=fundamentals.week52_high_usd if fundamentals else None,
+            week52_high_usd=week52_high_usd,
         )
         consensus = compute_signal_consensus(signals, equity.us_ticker)
 
-        warnings = _build_warnings(bars=bars, exclude_lny_distorted=exclude_lny_distorted)
+        warnings = _build_warnings(
+            bars=bars,
+            fundamentals=fundamentals,
+            exclude_lny_distorted=exclude_lny_distorted,
+        )
 
         latest_bar_date = bars[-1].trade_date if bars else None
         latest_fund_at = fundamentals.observed_at if fundamentals else None
@@ -474,6 +490,7 @@ class ReadOnlyMarketService:
                 as_of=as_of_dt,
                 us_latest_bar_date=latest_bar_date,
                 us_latest_fundamentals_at=latest_fund_at,
+                us_fundamentals_currency=fundamentals.currency if fundamentals else None,
                 warnings=warnings,
             ),
         )

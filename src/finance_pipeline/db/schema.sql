@@ -374,24 +374,27 @@ CREATE INDEX IF NOT EXISTS idx_us_daily_bars_ticker_date_desc
 
 
 -- =============================================================================
--- 9. US Valuation & Fundamentals Snapshots (Finnhub /stock/metric?metric=all)
+-- 9. US Valuation & Fundamentals Snapshots (Finnhub /stock/metric + /stock/profile2)
 -- =============================================================================
 -- Append-only PiT snapshots deduplicated by (us_ticker, content_sha256).
 -- Unchanged daily polls only bump `last_seen_at` (zero row bloat).
+-- Monetary fields (market_cap_m, eps_ttm, week52_high, week52_low) are stored in
+-- the issuer's Finnhub reporting `currency` from /stock/profile2 (e.g., USD for
+-- US domestic issuers, TWD for Taiwan ADRs, EUR for ASML) — never silently mixed.
 
 CREATE TABLE IF NOT EXISTS us_fundamentals_snapshots (
     id BIGSERIAL PRIMARY KEY,
     us_ticker TEXT NOT NULL CHECK (us_ticker ~ '^[A-Z0-9.\-]{1,10}$'),
     source TEXT NOT NULL DEFAULT 'finnhub' CHECK (source = 'finnhub'),
-    currency TEXT NOT NULL DEFAULT 'USD' CHECK (currency = 'USD'),
+    currency TEXT NOT NULL CHECK (currency ~ '^[A-Z]{3}$'),
     observed_at TIMESTAMPTZ NOT NULL,
     last_seen_at TIMESTAMPTZ NOT NULL,
-    -- Finnhub marketCapitalization is reported in millions of USD.
-    market_cap_usd_m NUMERIC(18, 4) CHECK (market_cap_usd_m IS NULL OR market_cap_usd_m >= 0),
+    -- Finnhub marketCapitalization is reported in millions of `currency`.
+    market_cap_m NUMERIC(18, 4) CHECK (market_cap_m IS NULL OR market_cap_m >= 0),
     pe_ttm NUMERIC(14, 4),
-    eps_ttm_usd NUMERIC(14, 4),
-    week52_high_usd NUMERIC(14, 4) CHECK (week52_high_usd IS NULL OR week52_high_usd > 0),
-    week52_low_usd NUMERIC(14, 4) CHECK (week52_low_usd IS NULL OR week52_low_usd > 0),
+    eps_ttm NUMERIC(14, 4),
+    week52_high NUMERIC(14, 4) CHECK (week52_high IS NULL OR week52_high > 0),
+    week52_low NUMERIC(14, 4) CHECK (week52_low IS NULL OR week52_low > 0),
     week52_high_date DATE,
     week52_low_date DATE,
     revenue_growth_ttm_yoy_pct NUMERIC(14, 4),

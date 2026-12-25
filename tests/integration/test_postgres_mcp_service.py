@@ -102,8 +102,9 @@ def test_read_only_mcp_service_end_to_end_and_postgres_ro_enforcement(clean_db: 
     tsm = parse_us_ticker("TSM")
     snap = parse_finnhub_metrics(
         tsm,
-        {"metric": {"peTTM": 25.0, "marketCapitalization": 960000, "52WeekHigh": 220}},
+        {"metric": {"peTTM": 25.0, "marketCapitalization": 53550332, "52WeekHigh": 2590}},
         observed_at=obs,
+        currency="TWD",
     )
     assert snap is not None
     writer_us.upsert_fundamentals_snapshot(snap)

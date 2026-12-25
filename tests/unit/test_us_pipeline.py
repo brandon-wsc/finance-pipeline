@@ -143,6 +143,12 @@ def test_us_pipeline_happy_path_pagination_and_header_auth() -> None:
                 },
             )
 
+        if request.url.path == "/api/v1/stock/profile2":
+            assert request.headers["X-Finnhub-Token"] == "fh"
+            assert "token" not in request.url.params
+            currency = "TWD" if request.url.params.get("symbol") == "TSM" else "USD"
+            return httpx.Response(200, json={"currency": currency})
+
         if request.url.path == "/api/v1/stock/metric":
             assert request.headers["X-Finnhub-Token"] == "fh"
             assert "token" not in request.url.params
@@ -189,7 +195,9 @@ def test_us_pipeline_happy_path_pagination_and_header_auth() -> None:
     assert summary.fundamentals_inserted == 2
     assert summary.filings_upserted == 2
     assert alpaca_page_calls == 2
-    assert len(seen_requests) == 6
+    assert len(seen_requests) == 8
+    currencies_by_ticker = {str(s.us_ticker): s.currency for s in store.fundamentals}
+    assert currencies_by_ticker == {"TSM": "TWD", "NVDA": "USD"}
 
 
 def test_us_pipeline_flushes_healthy_tickers_then_fails_loud() -> None:
@@ -205,6 +213,8 @@ def test_us_pipeline_flushes_healthy_tickers_then_fails_loud() -> None:
                     }
                 },
             )
+        if request.url.path == "/api/v1/stock/profile2":
+            return httpx.Response(200, json={"currency": "USD"})
         if request.url.path == "/api/v1/stock/metric":
             if request.url.params.get("symbol") == "NVDA":
                 return httpx.Response(503)
@@ -255,3 +265,35 @@ def test_us_pipeline_rejects_unknown_ticker_subset() -> None:
             observed_at=datetime(2026, 3, 15, 22, 0, tzinfo=UTC),
             tickers=[parse_us_ticker("TSLA")],
         )
+
+
+def test_us_pipeline_fails_loud_when_profile2_missing_currency() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/v2/stocks/bars":
+            return httpx.Response(200, json={"bars": {}})
+        if request.url.path == "/api/v1/stock/profile2":
+            return httpx.Response(200, json={})
+        if request.url.path == "/api/v1/stock/filings":
+            return httpx.Response(200, json=[])
+        return httpx.Response(404)
+
+    store = _FakeUsStore(_universe())
+    pipeline = UsMarketPipeline(
+        settings=Settings(
+            ALPACA_API_KEY="ak",
+            ALPACA_API_SECRET="as",
+            FINNHUB_API_KEY="fh",
+            FINNHUB_MIN_INTERVAL_SECONDS=0.0,
+            HTTP_BACKOFF_SECONDS=0.0,
+        ),
+        store=store,  # type: ignore[arg-type]
+        credentials=UsApiCredentials("ak", "as", "fh"),
+        http_client=httpx.Client(transport=httpx.MockTransport(handler)),
+        sleep_fn=lambda _: None,
+    )
+    with pytest.raises(UsSystemicIngestionError, match="finnhub_profile"):
+        pipeline.run_daily(
+            observed_at=datetime(2026, 3, 15, 22, 0, tzinfo=UTC),
+            tickers=[parse_us_ticker("TSM")],
+        )
+    assert store.fundamentals == []

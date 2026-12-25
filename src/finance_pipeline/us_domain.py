@@ -43,6 +43,7 @@ class UniverseGroup(StrEnum):
 
 class UsDataSource(StrEnum):
     ALPACA_BARS = "alpaca_bars"
+    FINNHUB_PROFILE = "finnhub_profile"
     FINNHUB_METRICS = "finnhub_metrics"
     FINNHUB_FILINGS = "finnhub_filings"
 
@@ -229,17 +230,43 @@ class UsDailyBar:
             raise ValueError(f"volume must be >= 0 for {self.us_ticker} {self.trade_date}")
 
 
+def parse_iso_currency(raw: object) -> str:
+    """Validate and normalize a 3-letter uppercase ISO 4217 currency code."""
+    if not isinstance(raw, str):
+        raise ValueError(f"Invalid ISO currency: {raw!r}")
+    code = raw.strip().upper()
+    if len(code) != 3 or not code.isascii() or not code.isalpha():
+        raise ValueError(f"Invalid ISO currency: {raw!r}")
+    return code
+
+
+def parse_finnhub_profile_currency(payload: Mapping[str, Any]) -> str | None:
+    """Extract and validate reporting currency from Finnhub /stock/profile2 payload."""
+    raw = payload.get("currency")
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    try:
+        return parse_iso_currency(raw)
+    except ValueError:
+        return None
+
+
 @dataclass(frozen=True, slots=True)
 class UsFundamentalsSnapshot:
-    """Append-only Point-in-Time Finnhub valuation/fundamentals snapshot (USD)."""
+    """Append-only Point-in-Time Finnhub valuation/fundamentals snapshot.
+
+    Monetary fields (`market_cap_m`, `eps_ttm`, `week52_high`, `week52_low`) are
+    denominated in `currency` (the issuer's Finnhub reporting currency from
+    `/stock/profile2`, e.g. `USD`, `TWD`, `EUR`).
+    """
 
     us_ticker: UsTicker
     observed_at: datetime
-    market_cap_usd_m: Decimal | None
+    market_cap_m: Decimal | None
     pe_ttm: Decimal | None
-    eps_ttm_usd: Decimal | None
-    week52_high_usd: Decimal | None
-    week52_low_usd: Decimal | None
+    eps_ttm: Decimal | None
+    week52_high: Decimal | None
+    week52_low: Decimal | None
     week52_high_date: date | None
     week52_low_date: date | None
     revenue_growth_ttm_yoy_pct: Decimal | None
@@ -250,11 +277,12 @@ class UsFundamentalsSnapshot:
     dividend_yield_annual_pct: Decimal | None
     content_sha256: Sha256Hex
     raw_metrics: dict[str, Any] = field(default_factory=dict)
-    currency: Literal["USD"] = "USD"
+    currency: str = "USD"
     source: Literal["finnhub"] = "finnhub"
 
     def __post_init__(self) -> None:
         _require_tz_aware(self.observed_at, "observed_at")
+        parse_iso_currency(self.currency)
 
 
 @dataclass(frozen=True, slots=True)
@@ -478,18 +506,20 @@ def parse_finnhub_metrics(
     payload: Mapping[str, Any],
     *,
     observed_at: datetime,
+    currency: str = "USD",
 ) -> UsFundamentalsSnapshot | None:
     """Parse Finnhub /stock/metric?metric=all response into a content-hashed snapshot."""
     _require_tz_aware(observed_at, "observed_at")
+    normalized_currency = parse_iso_currency(currency)
     metric = payload.get(_FINNHUB_METRIC_KEY)
     if not isinstance(metric, Mapping) or not metric:
         return None
 
-    market_cap_usd_m = _non_negative_or_none(_parse_decimal(metric.get("marketCapitalization"), quant=_PRICE_QUANT))
+    market_cap_m = _non_negative_or_none(_parse_decimal(metric.get("marketCapitalization"), quant=_PRICE_QUANT))
     pe_ttm = _parse_decimal(metric.get("peTTM"), quant=_PCT_QUANT)
-    eps_ttm_usd = _parse_decimal(metric.get("epsTTM"), quant=_PRICE_QUANT)
-    week52_high_usd = _positive_or_none(_parse_decimal(metric.get("52WeekHigh"), quant=_PRICE_QUANT))
-    week52_low_usd = _positive_or_none(_parse_decimal(metric.get("52WeekLow"), quant=_PRICE_QUANT))
+    eps_ttm = _parse_decimal(metric.get("epsTTM"), quant=_PRICE_QUANT)
+    week52_high = _positive_or_none(_parse_decimal(metric.get("52WeekHigh"), quant=_PRICE_QUANT))
+    week52_low = _positive_or_none(_parse_decimal(metric.get("52WeekLow"), quant=_PRICE_QUANT))
     week52_high_date = _parse_iso_date(metric.get("52WeekHighDate"))
     week52_low_date = _parse_iso_date(metric.get("52WeekLowDate"))
     revenue_growth_ttm_yoy_pct = _parse_decimal(metric.get("revenueGrowthTTMYoy"), quant=_PCT_QUANT)
@@ -503,11 +533,12 @@ def parse_finnhub_metrics(
 
     canonical_fields = {
         "us_ticker": str(us_ticker),
-        "market_cap_usd_m": str(market_cap_usd_m) if market_cap_usd_m is not None else None,
+        "currency": normalized_currency,
+        "market_cap_m": str(market_cap_m) if market_cap_m is not None else None,
         "pe_ttm": str(pe_ttm) if pe_ttm is not None else None,
-        "eps_ttm_usd": str(eps_ttm_usd) if eps_ttm_usd is not None else None,
-        "week52_high_usd": str(week52_high_usd) if week52_high_usd is not None else None,
-        "week52_low_usd": str(week52_low_usd) if week52_low_usd is not None else None,
+        "eps_ttm": str(eps_ttm) if eps_ttm is not None else None,
+        "week52_high": str(week52_high) if week52_high is not None else None,
+        "week52_low": str(week52_low) if week52_low is not None else None,
         "week52_high_date": week52_high_date.isoformat() if week52_high_date else None,
         "week52_low_date": week52_low_date.isoformat() if week52_low_date else None,
         "revenue_growth_ttm_yoy_pct": (
@@ -525,17 +556,17 @@ def parse_finnhub_metrics(
             str(dividend_yield_annual_pct) if dividend_yield_annual_pct is not None else None
         ),
     }
-    if all(v is None for k, v in canonical_fields.items() if k != "us_ticker"):
+    if all(v is None for k, v in canonical_fields.items() if k not in {"us_ticker", "currency"}):
         return None
 
     return UsFundamentalsSnapshot(
         us_ticker=us_ticker,
         observed_at=observed_at,
-        market_cap_usd_m=market_cap_usd_m,
+        market_cap_m=market_cap_m,
         pe_ttm=pe_ttm,
-        eps_ttm_usd=eps_ttm_usd,
-        week52_high_usd=week52_high_usd,
-        week52_low_usd=week52_low_usd,
+        eps_ttm=eps_ttm,
+        week52_high=week52_high,
+        week52_low=week52_low,
         week52_high_date=week52_high_date,
         week52_low_date=week52_low_date,
         revenue_growth_ttm_yoy_pct=revenue_growth_ttm_yoy_pct,
@@ -546,6 +577,7 @@ def parse_finnhub_metrics(
         dividend_yield_annual_pct=dividend_yield_annual_pct,
         content_sha256=_sha256_canonical(canonical_fields),
         raw_metrics=dict(metric),
+        currency=normalized_currency,
     )
 
 
