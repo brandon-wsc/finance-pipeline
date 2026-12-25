@@ -5,17 +5,21 @@ from typing import Any, Literal
 from finance_pipeline.mcp.service import ReadOnlyMarketService
 
 
-def create_mcp_server(service: ReadOnlyMarketService | None = None) -> Any:
-    """Create the read-only MCPServer stdio adapter wrapping ReadOnlyMarketService."""
+def _load_mcp_server_class() -> Any:
     try:
         from mcp.server import MCPServer
     except ImportError as exc:
         raise RuntimeError(
             "The optional `mcp` dependency is not installed. Run `uv sync --extra mcp`."
         ) from exc
+    return MCPServer
 
+
+def create_mcp_server(service: ReadOnlyMarketService | None = None) -> Any:
+    """Create the read-only MCPServer stdio adapter wrapping ReadOnlyMarketService."""
+    mcp_server_cls = _load_mcp_server_class()
     resolved_service = service or ReadOnlyMarketService.from_settings()
-    mcp = MCPServer("finance-pipeline")
+    mcp = mcp_server_cls("finance-pipeline")
 
     @mcp.tool()
     def list_tracked_universe(

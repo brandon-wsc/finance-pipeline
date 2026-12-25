@@ -452,6 +452,32 @@ def _parse_single_alpaca_bar(
     )
 
 
+def _parse_symbol_bars(
+    ticker: UsTicker,
+    raw_items: Sequence[Any],
+    *,
+    observed_at: datetime,
+    feed: Literal["iex", "sip"],
+    adjustment: Literal["raw", "split", "dividend", "all"],
+) -> list[UsDailyBar]:
+    bars: list[UsDailyBar] = []
+    for item in raw_items:
+        if not isinstance(item, Mapping):
+            continue
+        bar = _parse_single_alpaca_bar(
+            ticker,
+            item,
+            observed_at=observed_at,
+            feed=feed,
+            adjustment=adjustment,
+        )
+        if bar is not None:
+            bars.append(bar)
+        else:
+            logger.warning("Skipping malformed Alpaca bar for %s: %r", ticker, item)
+    return bars
+
+
 def parse_alpaca_bars_page(
     payload: Mapping[str, Any],
     *,
@@ -470,20 +496,15 @@ def parse_alpaca_bars_page(
         if not isinstance(raw_items, Sequence) or isinstance(raw_items, (str, bytes)):
             continue
         ticker = parse_us_ticker(str(raw_symbol))
-        for item in raw_items:
-            if not isinstance(item, Mapping):
-                continue
-            bar = _parse_single_alpaca_bar(
+        parsed.extend(
+            _parse_symbol_bars(
                 ticker,
-                item,
+                raw_items,
                 observed_at=observed_at,
                 feed=feed,
                 adjustment=adjustment,
             )
-            if bar is not None:
-                parsed.append(bar)
-            else:
-                logger.warning("Skipping malformed Alpaca bar for %s: %r", ticker, item)
+        )
 
     next_token_raw = payload.get(_ALPACA_NEXT_TOKEN_KEY)
     next_token = str(next_token_raw) if isinstance(next_token_raw, str) and next_token_raw else None
@@ -739,6 +760,55 @@ def _extract_signal_yoy_pct(view: SignalView) -> Decimal | None:
     return _parse_decimal(raw, quant=_PCT_QUANT)
 
 
+def _scope_study_inputs(
+    signals: Sequence[SignalView],
+    bars_asc: Sequence[UsDailyBar],
+    as_of: datetime | None,
+) -> tuple[list[SignalView], list[UsDailyBar]]:
+    if as_of is None:
+        return list(signals), list(bars_asc)
+    _require_tz_aware(as_of, "as_of")
+    bar_cutoff = effective_us_trade_date(as_of)
+    return (
+        [s for s in signals if s.signal.published_at <= as_of],
+        [b for b in bars_asc if b.trade_date <= bar_cutoff],
+    )
+
+
+def _mean_pct(values: Sequence[Decimal]) -> Decimal | None:
+    if not values:
+        return None
+    return (sum(values, Decimal("0")) / Decimal(len(values))).quantize(_PCT_QUANT)
+
+
+def _summarize_event_reactions(events: Sequence[RevenueEventReaction]) -> EventReactionSummary:
+    pos_t5: list[Decimal] = []
+    neg_t5: list[Decimal] = []
+    hits = 0
+    for event in events:
+        if event.ret_t5_pct is None:
+            continue
+        if event.impact_direction is ImpactDirection.POSITIVE:
+            pos_t5.append(event.ret_t5_pct)
+            hits += int(event.ret_t5_pct > 0)
+        elif event.impact_direction is ImpactDirection.NEGATIVE:
+            neg_t5.append(event.ret_t5_pct)
+            hits += int(event.ret_t5_pct < 0)
+
+    directional_t5_total = len(pos_t5) + len(neg_t5)
+    hit_rate = (
+        (Decimal(hits) / Decimal(directional_t5_total)).quantize(_PCT_QUANT)
+        if directional_t5_total > 0
+        else None
+    )
+    return EventReactionSummary(
+        event_count=len(events),
+        avg_ret_t5_on_positive_pct=_mean_pct(pos_t5),
+        avg_ret_t5_on_negative_pct=_mean_pct(neg_t5),
+        hit_rate_t5=hit_rate,
+    )
+
+
 def compute_event_reactions(
     us_ticker: UsTicker,
     signals: Sequence[SignalView],
@@ -747,56 +817,19 @@ def compute_event_reactions(
     as_of: datetime | None = None,
 ) -> EventReactionStudy:
     """Compute look-ahead-safe T0/T+1/T+5/T+20 US price reactions after TW signal releases."""
-    if as_of is not None:
-        _require_tz_aware(as_of, "as_of")
-        bar_cutoff = effective_us_trade_date(as_of)
-        scoped_bars = [b for b in bars_asc if b.trade_date <= bar_cutoff]
-        scoped_signals = [s for s in signals if s.signal.published_at <= as_of]
-    else:
-        scoped_bars = list(bars_asc)
-        scoped_signals = list(signals)
-
+    scoped_signals, scoped_bars = _scope_study_inputs(signals, bars_asc, as_of)
     events: list[RevenueEventReaction] = []
-    pos_t5: list[Decimal] = []
-    neg_t5: list[Decimal] = []
-    hits = 0
-    directional_t5_total = 0
-
     for view in scoped_signals:
         link = next((lnk for lnk in view.links if lnk.us_ticker == us_ticker), None)
         if link is None:
             continue
-        reaction = _build_single_event_reaction(view, link.impact_direction, scoped_bars)
-        events.append(reaction)
-        if reaction.ret_t5_pct is not None:
-            if reaction.impact_direction is ImpactDirection.POSITIVE:
-                pos_t5.append(reaction.ret_t5_pct)
-                directional_t5_total += 1
-                if reaction.ret_t5_pct > 0:
-                    hits += 1
-            elif reaction.impact_direction is ImpactDirection.NEGATIVE:
-                neg_t5.append(reaction.ret_t5_pct)
-                directional_t5_total += 1
-                if reaction.ret_t5_pct < 0:
-                    hits += 1
+        events.append(_build_single_event_reaction(view, link.impact_direction, scoped_bars))
 
-    avg_pos = (sum(pos_t5, Decimal("0")) / Decimal(len(pos_t5))).quantize(_PCT_QUANT) if pos_t5 else None
-    avg_neg = (sum(neg_t5, Decimal("0")) / Decimal(len(neg_t5))).quantize(_PCT_QUANT) if neg_t5 else None
-    hit_rate = (
-        (Decimal(hits) / Decimal(directional_t5_total)).quantize(_PCT_QUANT)
-        if directional_t5_total > 0
-        else None
-    )
     return EventReactionStudy(
         us_ticker=us_ticker,
         as_of=as_of,
         events=tuple(events),
-        summary=EventReactionSummary(
-            event_count=len(events),
-            avg_ret_t5_on_positive_pct=avg_pos,
-            avg_ret_t5_on_negative_pct=avg_neg,
-            hit_rate_t5=hit_rate,
-        ),
+        summary=_summarize_event_reactions(events),
     )
 
 

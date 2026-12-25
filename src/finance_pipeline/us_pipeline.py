@@ -8,6 +8,11 @@ from typing import Any
 
 import httpx
 
+from finance_pipeline._http import (
+    RetryableFetchError,
+    is_retryable_status,
+    managed_http_client,
+)
 from finance_pipeline.config import Settings, get_settings
 from finance_pipeline.domain import UsTicker
 from finance_pipeline.us_domain import (
@@ -36,10 +41,6 @@ def alpaca_bars_end(observed_at: datetime) -> str:
     """RFC3339 UTC `end` for Alpaca bars requests, outside the free-plan SIP embargo."""
     end = (observed_at - ALPACA_RECENT_DATA_EMBARGO).astimezone(UTC)
     return end.strftime("%Y-%m-%dT%H:%M:%SZ")
-
-
-def _is_retryable_status(status_code: int) -> bool:
-    return status_code == 429 or 500 <= status_code < 600
 
 
 class UsMarketPipeline:
@@ -98,6 +99,32 @@ class UsMarketPipeline:
                 self._sleep(interval - elapsed)
         self._last_finnhub_call = self._monotonic()
 
+    def _attempt_get_json(
+        self,
+        client: httpx.Client,
+        *,
+        source: UsDataSource,
+        target: str,
+        url: str,
+        params: Mapping[str, str | int],
+        headers: Mapping[str, str],
+    ) -> Any:
+        try:
+            response = client.get(url, params=params, headers=headers)
+        except (httpx.TimeoutException, httpx.TransportError) as exc:
+            raise RetryableFetchError(f"transport error: {exc}") from exc
+
+        if response.status_code == 200:
+            try:
+                return response.json()
+            except ValueError as exc:
+                raise UsSourceFetchError(source, target, f"invalid JSON: {exc}") from exc
+
+        detail = f"HTTP {response.status_code}"
+        if is_retryable_status(response.status_code):
+            raise RetryableFetchError(detail)
+        raise UsSourceFetchError(source, target, detail)
+
     def _get_json(
         self,
         client: httpx.Client,
@@ -112,25 +139,20 @@ class UsMarketPipeline:
         last_error = "unknown fetch error"
         for attempt in range(1, max_attempts + 1):
             try:
-                response = client.get(url, params=params, headers=headers)
-            except (httpx.TimeoutException, httpx.TransportError) as exc:
-                last_error = f"transport error: {exc}"
+                return self._attempt_get_json(
+                    client,
+                    source=source,
+                    target=target,
+                    url=url,
+                    params=params,
+                    headers=headers,
+                )
+            except RetryableFetchError as exc:
+                last_error = str(exc)
                 if attempt < max_attempts:
                     self._sleep(self._settings.http_backoff_seconds * (2 ** (attempt - 1)))
                     continue
-                raise UsSourceFetchError(source, target, last_error) from exc
-
-            if response.status_code == 200:
-                try:
-                    return response.json()
-                except ValueError as exc:
-                    raise UsSourceFetchError(source, target, f"invalid JSON: {exc}") from exc
-
-            last_error = f"HTTP {response.status_code}"
-            if _is_retryable_status(response.status_code) and attempt < max_attempts:
-                self._sleep(self._settings.http_backoff_seconds * (2 ** (attempt - 1)))
-                continue
-            raise UsSourceFetchError(source, target, last_error)
+                raise UsSourceFetchError(source, target, last_error) from exc.__cause__
 
         raise UsSourceFetchError(source, target, last_error)
 
@@ -358,6 +380,64 @@ class UsMarketPipeline:
             )
         return tuple(requested)
 
+    def _ingest_alpaca_phase(
+        self,
+        client: httpx.Client,
+        target_tickers: Sequence[UsTicker],
+        *,
+        observed_at: datetime,
+        backfill_days: int | None,
+        failures: list[str],
+    ) -> BarUpsertResult:
+        try:
+            return self._ingest_alpaca_bars(
+                client,
+                target_tickers,
+                observed_at=observed_at,
+                backfill_days=backfill_days,
+            )
+        except UsSourceFetchError as exc:
+            logger.error("Alpaca bars ingestion failed: %s", exc)
+            failures.append(str(exc))
+            return BarUpsertResult(bars_upserted=0, bars_unchanged=0)
+
+    def _ingest_finnhub_for_ticker(
+        self,
+        client: httpx.Client,
+        ticker: UsTicker,
+        *,
+        observed_at: datetime,
+        filing_from: date,
+        filing_to: date,
+        failures: list[str],
+    ) -> tuple[int, int, int]:
+        fundamentals_inserted = 0
+        fundamentals_unchanged = 0
+        filings_upserted = 0
+
+        try:
+            if self._ingest_finnhub_metrics_for_ticker(client, ticker, observed_at=observed_at):
+                fundamentals_inserted = 1
+            else:
+                fundamentals_unchanged = 1
+        except UsSourceFetchError as exc:
+            logger.error("Finnhub metrics failed for %s: %s", ticker, exc)
+            failures.append(str(exc))
+
+        try:
+            filings_upserted = self._ingest_finnhub_filings_for_ticker(
+                client,
+                ticker,
+                observed_at=observed_at,
+                filing_from=filing_from,
+                filing_to=filing_to,
+            )
+        except UsSourceFetchError as exc:
+            logger.error("Finnhub filings failed for %s: %s", ticker, exc)
+            failures.append(str(exc))
+
+        return fundamentals_inserted, fundamentals_unchanged, filings_upserted
+
     def run_daily(
         self,
         *,
@@ -373,33 +453,23 @@ class UsMarketPipeline:
         self._store.ensure_schema()
         target_tickers = self._resolve_target_tickers(tickers)
 
-        client = self._http_client
-        owns_client = client is None
-        if client is None:
-            client = httpx.Client(
-                timeout=self._settings.http_timeout_seconds,
-                follow_redirects=True,
-                headers={"User-Agent": "finance-pipeline/0.2 (+US Market Ingestion)"},
-            )
-
         failures: list[str] = []
-        bar_result = BarUpsertResult(bars_upserted=0, bars_unchanged=0)
         fundamentals_inserted = 0
         fundamentals_unchanged = 0
         filings_upserted = 0
 
-        try:
-            try:
-                bar_result = self._ingest_alpaca_bars(
-                    client,
-                    target_tickers,
-                    observed_at=started_at,
-                    backfill_days=backfill_days,
-                )
-            except UsSourceFetchError as exc:
-                logger.error("Alpaca bars ingestion failed: %s", exc)
-                failures.append(str(exc))
-
+        with managed_http_client(
+            self._http_client,
+            timeout_seconds=self._settings.http_timeout_seconds,
+            user_agent="finance-pipeline/0.2 (+US Market Ingestion)",
+        ) as client:
+            bar_result = self._ingest_alpaca_phase(
+                client,
+                target_tickers,
+                observed_at=started_at,
+                backfill_days=backfill_days,
+                failures=failures,
+            )
             filing_watermarks = self._store.get_latest_filing_dates(target_tickers)
             filing_to = started_at.date()
             default_filing_from = filing_to - timedelta(days=self._settings.us_filings_lookback_days)
@@ -411,31 +481,17 @@ class UsMarketPipeline:
                     if watermark is not None and backfill_days is None
                     else default_filing_from
                 )
-                try:
-                    if self._ingest_finnhub_metrics_for_ticker(
-                        client, ticker, observed_at=started_at
-                    ):
-                        fundamentals_inserted += 1
-                    else:
-                        fundamentals_unchanged += 1
-                except UsSourceFetchError as exc:
-                    logger.error("Finnhub metrics failed for %s: %s", ticker, exc)
-                    failures.append(str(exc))
-
-                try:
-                    filings_upserted += self._ingest_finnhub_filings_for_ticker(
-                        client,
-                        ticker,
-                        observed_at=started_at,
-                        filing_from=filing_from,
-                        filing_to=filing_to,
-                    )
-                except UsSourceFetchError as exc:
-                    logger.error("Finnhub filings failed for %s: %s", ticker, exc)
-                    failures.append(str(exc))
-        finally:
-            if owns_client:
-                client.close()
+                inserted, unchanged, filings = self._ingest_finnhub_for_ticker(
+                    client,
+                    ticker,
+                    observed_at=started_at,
+                    filing_from=filing_from,
+                    filing_to=filing_to,
+                    failures=failures,
+                )
+                fundamentals_inserted += inserted
+                fundamentals_unchanged += unchanged
+                filings_upserted += filings
 
         summary = UsIngestionSummary(
             universe_size=len(target_tickers),
