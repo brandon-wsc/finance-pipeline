@@ -12,10 +12,10 @@ With TWSE/TPEx monthly operating revenue and curated `tw_us_entity_links` in Pos
 1. **Dynamic universe derivation and disjoint write ownership:**
    - Derive the tracked US equity universe dynamically from active `tw_us_entity_links` rows via `v_us_tracked_universe`, classifying tickers with an active `adr_1to1` link as `tw_adr` and all others as `us_supply_chain`.
    - Keep write ownership disjoint: `SignalStore` (`tw-revenue-daily`) owns TW tables and `tw_us_entity_links`; `UsMarketStore` (`us-market-daily`) reads `v_us_tracked_universe` and is the sole writer of `us_daily_bars`, `us_fundamentals_snapshots`, and `us_sec_filings`.
-2. **US EOD bars PiT cutoff (`16:00 America/New_York`) and `iex` feed disclosure:**
-   - Ingest split-adjusted daily EOD bars from Alpaca Market Data API (`iex` feed by default) into `us_daily_bars`, upserting on `(us_ticker, trade_date)` gated by `content_sha256` so unchanged bars no-op while split-adjusted revisions update cleanly.
+2. **US EOD bars PiT cutoff (`16:00 America/New_York`) and consolidated `sip` feed:**
+   - Ingest split-adjusted daily EOD bars from Alpaca Market Data API (consolidated `sip` feed by default; the free Basic plan serves SIP history older than 15 minutes, so every request sets `end = observed_at - 16 minutes`) into `us_daily_bars`, upserting on `(us_ticker, trade_date)` gated by `content_sha256` so unchanged bars no-op while split-adjusted revisions update cleanly.
    - Enforce look-ahead safety in `effective_us_trade_date(as_of)`: convert `as_of` to `America/New_York` (DST-aware via `zoneinfo`); timestamps before `16:00 ET` may only read `trade_date <= date - 1 day`, and timestamps at/after `16:00 ET` may read `trade_date <= date`.
-   - Surface the free `iex` feed volume limitation explicitly (`feed = 'iex'` and `"us_bar_volume_is_iex_only"` in MCP `meta.warnings`).
+   - Record the feed on every bar; if `ALPACA_FEED=iex` is configured, surface its IEX-only volume explicitly (`feed = 'iex'` and `"us_bar_volume_is_iex_only"` in MCP `meta.warnings`).
 3. **Finnhub fundamentals and SEC filings PiT semantics:**
    - Authenticate Finnhub strictly via the `X-Finnhub-Token` header (never query parameters) and pace requests at `>= 1.05s` (`FINNHUB_MIN_INTERVAL_SECONDS`) to stay within free-tier rate limits.
    - Store `/stock/metric?metric=all` as append-only snapshots in `us_fundamentals_snapshots` deduplicated on `(us_ticker, content_sha256)` (unchanged polls only advance `last_seen_at`); PiT reads filter on `observed_at <= as_of`.
@@ -32,4 +32,4 @@ With TWSE/TPEx monthly operating revenue and curated `tw_us_entity_links` in Pos
 ## Consequences
 
 - **Positive:** Deterministic, low-latency cross-market queries and `T0/T+1/T+5/T+20` event-reaction studies with zero live API calls during agent sessions; strict database-enforced read-only isolation; lightweight Prefect Cloud installs.
-- **Trade-offs:** Free Alpaca `iex` bars report IEX-only volume rather than consolidated SIP tape; daily US runs execute a ~38s no-op on US market holidays; no automatic FX conversion between `USD` and `TWD_thousands`.
+- **Trade-offs:** SIP bars on the free plan are unavailable for the most recent 15 minutes, so a manual run during US market hours cannot see the in-progress session; daily US runs execute a ~38s no-op on US market holidays; no automatic FX conversion between `USD` and `TWD_thousands`.

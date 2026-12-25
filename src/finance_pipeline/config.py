@@ -47,7 +47,7 @@ class Settings(BaseSettings):
     alpaca_api_key: str = Field(default="", alias="ALPACA_API_KEY")
     alpaca_api_secret: str = Field(default="", alias="ALPACA_API_SECRET")
     alpaca_data_url: str = Field(default=ALPACA_DATA_DEFAULT_URL, alias="ALPACA_DATA_URL")
-    alpaca_feed: Literal["iex", "sip"] = Field(default="iex", alias="ALPACA_FEED")
+    alpaca_feed: Literal["iex", "sip"] = Field(default="sip", alias="ALPACA_FEED")
     alpaca_adjustment: Literal["raw", "split", "dividend", "all"] = Field(
         default="split", alias="ALPACA_ADJUSTMENT"
     )

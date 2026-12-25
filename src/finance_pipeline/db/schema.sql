@@ -337,7 +337,7 @@ GROUP BY l.us_ticker;
 
 
 -- =============================================================================
--- 8. US Daily EOD OHLCV Bars (Alpaca Market Data API, IEX feed, USD)
+-- 8. US Daily EOD OHLCV Bars (Alpaca Market Data API, consolidated SIP feed, USD)
 -- =============================================================================
 -- Upserts on (us_ticker, trade_date) gated by content_sha256 so unchanged bars
 -- no-op while split-adjusted revisions update cleanly. PiT queries filter by
@@ -358,7 +358,7 @@ CREATE TABLE IF NOT EXISTS us_daily_bars (
     vwap_usd NUMERIC(14, 4) CHECK (vwap_usd IS NULL OR vwap_usd > 0),
     trade_count INTEGER CHECK (trade_count IS NULL OR trade_count >= 0),
     currency TEXT NOT NULL DEFAULT 'USD' CHECK (currency = 'USD'),
-    feed TEXT NOT NULL DEFAULT 'iex' CHECK (feed IN ('iex', 'sip')),
+    feed TEXT NOT NULL DEFAULT 'sip' CHECK (feed IN ('iex', 'sip')),
     adjustment TEXT NOT NULL DEFAULT 'split' CHECK (
         adjustment IN ('raw', 'split', 'dividend', 'all')
     ),

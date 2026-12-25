@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta, timezone
 
 import httpx
 import pytest
@@ -18,7 +18,13 @@ from finance_pipeline.us_domain import (
     UsSecFiling,
     UsSystemicIngestionError,
 )
-from finance_pipeline.us_pipeline import UsMarketPipeline
+from finance_pipeline.us_pipeline import UsMarketPipeline, alpaca_bars_end
+
+
+def test_alpaca_bars_end_stays_outside_free_plan_sip_embargo() -> None:
+    taipei = timezone(timedelta(hours=8))
+    observed_at = datetime(2026, 3, 16, 6, 0, tzinfo=taipei)
+    assert alpaca_bars_end(observed_at) == "2026-03-15T21:44:00Z"
 
 
 class _FakeUsStore:
@@ -94,6 +100,8 @@ def test_us_pipeline_happy_path_pagination_and_header_auth() -> None:
         if request.url.path == "/v2/stocks/bars":
             assert request.headers["APCA-API-KEY-ID"] == "ak"
             assert request.headers["APCA-API-SECRET-KEY"] == "as"
+            assert request.url.params["feed"] == "sip"
+            assert request.url.params["end"] == "2026-03-15T21:44:00Z"
             alpaca_page_calls += 1
             if alpaca_page_calls == 1:
                 return httpx.Response(
