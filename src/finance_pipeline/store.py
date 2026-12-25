@@ -381,25 +381,41 @@ class SignalStore:
         *,
         schema_path: Path | None = None,
         policy: SignalPolicy | None = None,
+        read_only: bool = False,
     ) -> None:
         self._database_url = database_url
         self._schema_path = schema_path or DEFAULT_SCHEMA_PATH
         self._policy = policy or SignalPolicy()
+        self._read_only = read_only
 
     @classmethod
-    def from_settings(cls, settings: Settings | None = None) -> SignalStore:
+    def from_settings(
+        cls,
+        settings: Settings | None = None,
+        *,
+        read_only: bool = False,
+    ) -> SignalStore:
         resolved = settings or get_settings()
         return cls(
             resolved.database_url,
             policy=SignalPolicy(yoy_neutral_deadband_pct=resolved.yoy_neutral_deadband_pct),
+            read_only=read_only,
         )
+
+    def _guard_write(self) -> None:
+        if self._read_only:
+            raise PermissionError("SignalStore is configured read_only=True")
 
     @contextmanager
     def _connect(self) -> Iterator[Connection[Any]]:
-        with psycopg.connect(self._database_url, prepare_threshold=None) as conn:
+        kwargs: dict[str, Any] = {"prepare_threshold": None}
+        if self._read_only:
+            kwargs["options"] = "-c default_transaction_read_only=on"
+        with psycopg.connect(self._database_url, **kwargs) as conn:
             yield conn
 
     def ensure_schema(self) -> None:
+        self._guard_write()
         ddl = cast(LiteralString, self._schema_path.read_text(encoding="utf-8"))
         with (
             psycopg.connect(self._database_url, autocommit=True, prepare_threshold=None) as conn,
@@ -409,6 +425,7 @@ class SignalStore:
 
     def sync_entity_links(self, links: Sequence[EntityLink]) -> int:
         """Upsert entity links and deactivate pairs absent from `links`."""
+        self._guard_write()
         seen_pairs: set[tuple[str, str]] = set()
         for link in links:
             pair = (str(link.tw_code), str(link.us_ticker))
@@ -581,6 +598,7 @@ class SignalStore:
         force_reprocess: bool = False,
     ) -> MarketIngestionResult:
         """Atomically persist raw snapshot, SCD2 revisions, signals, links, and quarantine."""
+        self._guard_write()
         snap = parsed.snapshot
         with self._connect() as conn, conn.cursor(row_factory=dict_row) as cur:
             cur.execute(
@@ -693,6 +711,7 @@ class SignalStore:
 
     def relink_signals(self, *, since_period: YearMonth | None = None) -> int:
         """Refresh signal_us_links and emit missing signals for active entity links."""
+        self._guard_write()
         with self._connect() as conn, conn.cursor(row_factory=dict_row) as cur:
             links_by_code = self._load_active_entity_links(cur)
             if not links_by_code:
@@ -817,18 +836,20 @@ class SignalStore:
             where_clauses.append("NOT ('lny_distorted' = ANY(s.tags))")
         if query.exclude_backfill:
             where_clauses.append("NOT ('historical_backfill' = ANY(s.tags))")
-        if query.us_tickers:
+        if query.us_tickers or query.impact_directions or query.min_confidence > 0.0:
+            link_sub_clauses = [
+                "l.signal_id = s.id",
+                "l.confidence >= %(min_confidence)s",
+            ]
+            if query.us_tickers:
+                link_sub_clauses.append("l.us_ticker = ANY(%(us_tickers)s)")
+                params["us_tickers"] = [str(t) for t in query.us_tickers]
+            if query.impact_directions:
+                link_sub_clauses.append("l.impact_direction = ANY(%(impact_directions)s)")
+                params["impact_directions"] = [d.value for d in query.impact_directions]
             where_clauses.append(
-                """
-                EXISTS (
-                    SELECT 1 FROM signal_us_links l
-                    WHERE l.signal_id = s.id
-                      AND l.us_ticker = ANY(%(us_tickers)s)
-                      AND l.confidence >= %(min_confidence)s
-                )
-                """
+                f"EXISTS (SELECT 1 FROM signal_us_links l WHERE {' AND '.join(link_sub_clauses)})"
             )
-            params["us_tickers"] = [str(t) for t in query.us_tickers]
 
         where_sql = " AND ".join(where_clauses)
         if query.dedupe_revisions:
@@ -877,6 +898,9 @@ class SignalStore:
         if query.us_tickers:
             link_where.append("us_ticker = ANY(%(us_tickers)s)")
             link_params["us_tickers"] = [str(t) for t in query.us_tickers]
+        if query.impact_directions:
+            link_where.append("impact_direction = ANY(%(impact_directions)s)")
+            link_params["impact_directions"] = [d.value for d in query.impact_directions]
 
         cur.execute(
             cast(
@@ -935,6 +959,33 @@ class SignalStore:
         with self._connect() as conn, conn.cursor(row_factory=dict_row) as cur:
             cur.execute(select_signals_sql, params)
             return self._hydrate_signal_views(cur, cur.fetchall(), query)
+
+    def get_latest_tw_freshness(
+        self, *, as_of: datetime | None = None
+    ) -> tuple[YearMonth | None, datetime | None]:
+        """Return `(latest_period_month, latest_observed_at)` across `tw_monthly_revenue`."""
+        where_sql = "WHERE lower(valid_period) <= %(as_of)s" if as_of is not None else ""
+        params: dict[str, Any] = {"as_of": as_of} if as_of is not None else {}
+        sql = cast(
+            LiteralString,
+            f"""
+            SELECT
+                MAX(period_month) AS latest_period,
+                MAX(lower(valid_period)) AS latest_observed_at
+            FROM tw_monthly_revenue
+            {where_sql};
+            """,
+        )
+        with self._connect() as conn, conn.cursor(row_factory=dict_row) as cur:
+            cur.execute(sql, params)
+            row = cur.fetchone()
+            if row is None:
+                return None, None
+            latest_date = cast(date | None, row["latest_period"])
+            latest_period = (
+                YearMonth(latest_date.year, latest_date.month) if latest_date is not None else None
+            )
+            return latest_period, cast(datetime | None, row["latest_observed_at"])
 
 
 def seed_main() -> None:

@@ -11,9 +11,15 @@ dependencies = [
     "pydantic-settings>=2.6.0",
 ]
 
+[project.optional-dependencies]
+mcp = [
+    "mcp>=2.0.0",
+]
+
 [dependency-groups]
 dev = [
     "basedpyright>=1.22.0",
+    "mcp>=2.0.0",
     "pytest>=8.3.3",
     "ruff>=0.8.0",
 ]
@@ -23,6 +29,7 @@ tw-revenue-flow = "finance_pipeline.flows.tw_revenue_flow:main"
 us-market-flow = "finance_pipeline.flows.us_market_flow:main"
 tw-seed-links = "finance_pipeline.store:seed_main"
 tw-query = "finance_pipeline.store:query_main"
+finance-mcp = "finance_pipeline.mcp.server:main"
 
 [build-system]
 requires = ["hatchling"]

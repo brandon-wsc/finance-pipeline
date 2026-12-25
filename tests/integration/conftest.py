@@ -9,6 +9,9 @@ from finance_pipeline.store import SignalStore
 
 TRUNCATE_SQL = """
 TRUNCATE TABLE
+    us_sec_filings,
+    us_fundamentals_snapshots,
+    us_daily_bars,
     signal_us_links,
     cross_market_signals,
     signal_quarantine,

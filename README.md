@@ -20,6 +20,35 @@ uv run tw-revenue-flow
 
 # Query look-ahead-safe US ticker signals (excludes LNY-distorted standalone months by default)
 uv run tw-query --us-ticker NVDA --us-ticker TSM --as-of 2026-03-15 --json
+
+# Run daily US market ingestion flow (Alpaca EOD bars + Finnhub fundamentals & SEC filings)
+uv run us-market-flow --backfill-days 365
+uv run us-market-flow
+```
+
+## Read-Only MCP Server (`finance-mcp`)
+
+The optional `mcp` extra exposes 5 read-only, PostgreSQL-backed `stdio` tools (`list_tracked_universe`, `get_us_ticker_brief`, `get_revenue_event_reactions`, `get_us_price_history`, `query_cross_market_signals`) with zero live external API calls and session-level `default_transaction_read_only=on`.
+
+```bash
+uv sync --extra mcp
+uv run finance-mcp
+```
+
+Example MCP client config (Antigravity / Claude Desktop):
+
+```json
+{
+  "mcpServers": {
+    "finance-pipeline": {
+      "command": "uv",
+      "args": ["--directory", "/path/to/finance-pipeline", "run", "--extra", "mcp", "finance-mcp"],
+      "env": {
+        "DATABASE_URL": "postgresql://finance:finance@localhost:5433/finance_pipeline"
+      }
+    }
+  }
+}
 ```
 
 ## Local Development & Tests
