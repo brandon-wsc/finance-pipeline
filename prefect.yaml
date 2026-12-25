@@ -19,7 +19,7 @@ deployments:
         timezone: "UTC"
         active: true
     work_pool:
-      name: default-managed-pool
+      name: finance-pipeline
       job_variables:
         pip_packages:
           - "."
@@ -43,7 +43,7 @@ deployments:
         timezone: "UTC"
         active: true
     work_pool:
-      name: default-managed-pool
+      name: finance-pipeline
       job_variables:
         pip_packages:
           - "."
