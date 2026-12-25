@@ -28,4 +28,4 @@ Preconditions:
 
 - `us-market-flow` enforces `FINNHUB_MIN_INTERVAL_SECONDS` (default `1.05s`) between Finnhub calls. Always use `--ticker TSM` for fast verification unless explicitly testing a full 18-ticker sweep.
 - If `ALPACA_API_KEY`, `ALPACA_API_SECRET`, or `FINNHUB_API_KEY` are blank, `us-market-flow` fails fast at startup. Report the missing credential precondition rather than skipping silently.
-- Alpaca `sip` feed requires a paid Alpaca Market Data subscription; free-tier accounts must set `ALPACA_FEED=iex`.
+- By default, `us-market-flow` uses Alpaca's consolidated `sip` feed with `end = observed_at - 16 minutes`, which works on the free Alpaca Basic plan (ADR-0004). Setting `ALPACA_FEED=iex` is optional and surfaces IEX-only volume warnings.

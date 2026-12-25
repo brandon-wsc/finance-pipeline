@@ -29,5 +29,5 @@ Preconditions:
 ## Gotchas
 
 - `Settings` loads `.env` if an env var is unset, so forgetting `source "/tmp/finance-pipeline-verify-${RUN_ID}/state.env"` will silently target the developer's `.env` `DATABASE_URL`.
-- If `data/seeds/tw_us_entity_links.json` adds or removes tickers in a future PR, update the expected counts here and in `doctor`.
+- `harness.sh doctor` derives the expected seed count dynamically from `data/seeds/tw_us_entity_links.json`; if the seed adds or removes tickers in a future PR, update only the illustrative counts in this feature doc.
 - `list_tracked_universe` freshness fields (`latest_bar_date`, `latest_tw_period`, etc.) are `null` on a freshly seeded DB until `tw-revenue-flow` and `us-market-flow` ingest data; that is expected on a seed-only run.

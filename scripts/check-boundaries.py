@@ -90,13 +90,13 @@ def check_schema(repo: Path) -> list[str]:
     sql = _strip_sql_comments(schema_path.read_text(encoding="utf-8"))
     errors: list[str] = []
 
-    if re.search(r"CREATE\s+EXTENSION\s+IF\s+NOT\s+EXISTS\s+vector\b", sql, re.IGNORECASE):
+    if re.search(r"CREATE\s+EXTENSION\s+(?:IF\s+NOT\s+EXISTS\s+)?vector\b", sql, re.IGNORECASE):
         errors.append("schema.sql: pgvector extension is forbidden (AGENTS.md #5)")
     if re.search(r"\bsignal_chunks\b", sql, re.IGNORECASE):
         errors.append("schema.sql: signal_chunks table is forbidden (AGENTS.md #5)")
 
     table_match = re.search(
-        r"CREATE\s+TABLE\s+IF\s+NOT\s+EXISTS\s+cross_market_signals\s*\((.*?)\);",
+        r"CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?cross_market_signals\s*\((.*?)\);",
         sql,
         re.IGNORECASE | re.DOTALL,
     )
@@ -150,6 +150,18 @@ def check_python_sources(repo: Path) -> list[str]:
     return errors
 
 
+def check_committed_pdfs(repo: Path) -> list[str]:
+    errors: list[str] = []
+    for path in sorted(repo.rglob("*.pdf")):
+        parts = path.relative_to(repo).parts
+        if any(part in {".git", ".venv", "venv"} for part in parts):
+            continue
+        errors.append(
+            f"{path.relative_to(repo).as_posix()}: committed PDF violates AGENTS.md #1 (never commit raw broker research)"
+        )
+    return errors
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Enforce AGENTS.md mechanical boundaries.")
     parser.add_argument("--repo", type=Path, default=Path("."))
@@ -159,6 +171,7 @@ def main() -> int:
         *check_pyproject(args.repo),
         *check_schema(args.repo),
         *check_python_sources(args.repo),
+        *check_committed_pdfs(args.repo),
     ]
     if errors:
         for err in errors:
