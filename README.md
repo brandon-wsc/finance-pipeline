@@ -66,6 +66,23 @@ TEST_DATABASE_URL=postgresql://finance:finance@localhost:5433/finance_pipeline_t
 
 The schema replaces the KR-era tables and does not alter an existing database in place. Recreate any database created by an earlier version (or drop its legacy tables and extension) before running `tw-seed-links` or `tw-revenue-flow`.
 
+## Deployment (Prefect Cloud)
+
+Pushing a `release/vX.Y` branch triggers `.github/workflows/deploy.yml`. The workflow runs `.github/workflows/ci.yml` via `workflow_call` and deploys `tw-revenue-daily` and `us-market-daily` to Prefect Cloud with `git_clone` pinned to that release branch (`PREFECT_DEPLOY_BRANCH`).
+
+Configure these secrets before the first release push:
+
+- **GitHub `production` environment secrets**: `PREFECT_API_KEY`, `PREFECT_API_URL`
+- **Prefect Cloud Secret Blocks**: `neon-database-url`, `alpaca-api-key`, `alpaca-api-secret`, `finnhub-api-key`
+
+To deploy manually from a local checkout, pass the target release branch explicitly:
+
+```bash
+PREFECT_DEPLOY_BRANCH=release/v0.2 uv run prefect deploy --no-prompt --all
+```
+
+On a fresh database, trigger `tw-revenue-daily` first to initialize the schema and `tw_us_entity_links`, then run `us-market-daily`.
+
 ## Docs
 
 - Agent guide & hard boundaries: [AGENTS.md](AGENTS.md)

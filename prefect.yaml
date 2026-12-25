@@ -4,7 +4,7 @@ prefect-version: 3.1.0
 pull:
   - prefect.deployments.steps.git_clone:
       repository: https://github.com/brandon-wsc/finance-pipeline.git
-      branch: main
+      branch: "{{ $PREFECT_DEPLOY_BRANCH }}"
 
 deployments:
   - name: tw-revenue-daily
